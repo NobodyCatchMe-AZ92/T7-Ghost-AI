@@ -12,31 +12,71 @@ namespace gbt
 struct Word { const wchar_t *from, *to; };
 constexpr Word kWords[] = { { L"TREASURE BATTLE", L"GHOST BATTLE" }, { L"Treasure Battle", L"Ghost Battle" } };
 struct Hit { uintptr_t at; int word; bool wide; };
+std::atomic<bool> g_frames{ false }; // the overlay is up (the game presents frames) - set by overlay.hpp
 
-template <class F> void for_regions(F &&f)
+// Only pages already in the game's working set are read (2026-11-30, the boot freeze): copying every committed page
+// made Windows page in / create gigabytes the game was not using - on a slow boot the scan ran during the game's
+// start-up and froze it for ~80 s per try (minidumps: our scan the only running thread, the game's main thread
+// waiting). The menus' text tables are in use while a menu is shown, so they are always resident. Returns the bytes read.
+template <class F> size_t for_regions(F &&f)
 {
 	uintptr_t a = 0x10000;
 	MEMORY_BASIC_INFORMATION mb;
 	std::vector<uint8_t> buf;
+	std::vector<PSAPI_WORKING_SET_EX_INFORMATION> ws;
+	const HANDLE self = GetCurrentProcess();
+	size_t total = 0;
+	constexpr uintptr_t kPage = 0x1000, kBatch = 4096; // pages per working-set query
 	while (VirtualQuery(reinterpret_cast<void *>(a), &mb, sizeof mb) == sizeof mb)
 	{
 		const uintptr_t start = uintptr_t(mb.BaseAddress), size = mb.RegionSize;
 		a = start + size;
 		// heap only: the text tables live there, and module images hold this DLL's own search words
-		// (test 2026-10-19: the first rename also renamed them, so later scans looked for "Ghost Battle")
-		if (mb.State != MEM_COMMIT || mb.Type == MEM_IMAGE || (mb.Protect & (PAGE_GUARD | PAGE_NOACCESS)) || size > (512u << 20) ||
-			!(mb.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE)))
+		// (test 2026-10-19: the first rename also renamed them, so later scans looked for "Ghost Battle");
+		// no uncached / write-combined memory (driver and GPU mappings)
+		if (mb.State != MEM_COMMIT || mb.Type == MEM_IMAGE || (mb.Protect & (PAGE_GUARD | PAGE_NOACCESS | PAGE_NOCACHE | PAGE_WRITECOMBINE)) ||
+			size > (512u << 20) || !(mb.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE)))
 			continue;
-		buf.resize(size);
-		if (t7::safe_copy(buf.data(), start, size))
-			f(start, buf);
+		// runs of resident pages, each handed to f() as its own block
+		uintptr_t run = 0;
+		auto flush = [&](uintptr_t end) {
+			if (!run)
+				return;
+			buf.resize(end - run);
+			if (t7::safe_copy(buf.data(), run, buf.size()))
+				total += buf.size(), f(run, buf);
+			run = 0;
+		};
+		for (uintptr_t p = start; p < start + size; p += kBatch * kPage)
+		{
+			const size_t n = size_t(std::min<uintptr_t>(kBatch, (start + size - p) / kPage));
+			ws.resize(n);
+			for (size_t i = 0; i < n; ++i)
+				ws[i].VirtualAddress = reinterpret_cast<void *>(p + i * kPage);
+			if (!K32QueryWorkingSetEx(self, ws.data(), DWORD(n * sizeof ws[0])))
+			{
+				flush(p);
+				continue;
+			}
+			for (size_t i = 0; i < n; ++i)
+			{
+				const uintptr_t pg = p + i * kPage;
+				if (ws[i].VirtualAttributes.Valid)
+					run = run ? run : pg;
+				else
+					flush(pg);
+			}
+		}
+		flush(start + size);
 	}
+	return total;
 }
 
+size_t g_scanned = 0; // bytes the last find_hits() read
 std::vector<Hit> find_hits()
 {
 	std::vector<Hit> hits;
-	for_regions([&](uintptr_t start, const std::vector<uint8_t> &buf) {
+	g_scanned = for_regions([&](uintptr_t start, const std::vector<uint8_t> &buf) {
 		for (int w = 0; w < int(std::size(kWords)); ++w)
 		{
 			const std::wstring ws = kWords[w].from;
@@ -205,7 +245,12 @@ std::atomic<bool> g_renamed{ false }; // the main menu entry was renamed during 
 void rename()
 {
 	int done = 0, other = 0;
-	for (const Hit &h : find_hits())
+	const ULONGLONG t0 = GetTickCount64();
+	const std::vector<Hit> hits = find_hits();
+	static int scans = 0;
+	if (++scans <= 3 || GetTickCount64() - t0 > 1000) // the first scans, and any slow one
+		logf("text: scan %d read %zu MB of resident memory in %llu ms (%zu hits)", scans, g_scanned >> 20, GetTickCount64() - t0, hits.size());
+	for (const Hit &h : hits)
 	{
 		if (!in_main_menu_record(h))
 		{
@@ -235,6 +280,10 @@ void tick()
 	else if (last != t7::kModeMenu)
 		due = GetTickCount64() + 2000, tries = 0, g_renamed = false;
 	last = mode;
+	// not before the game shows its first frames (the overlay's "ready"; 60 s after start without an overlay)
+	static const ULONGLONG t_start = GetTickCount64();
+	if (due && GetTickCount64() >= due && !g_frames && GetTickCount64() - t_start < 60000)
+		due = GetTickCount64() + 1000;
 	if (due && GetTickCount64() >= due)
 	{
 		if (b && b->cfg.ghost_battle && b->cfg.gb_rename && !g_renamed && tries < 60)

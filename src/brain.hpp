@@ -469,10 +469,13 @@ constexpr int kRageWindow = 16;
 inline int dist_bucket(float d) { return d < 900 ? 0 : d < 1500 ? 1 : d < 2300 ? 2 : 3; }
 inline int remaining(const Snap &s) { return std::max(0, s.recovery - s.move_timer); }
 
+constexpr int kAiPresetAddon = 100; // Settings::ai_preset: an add-on's preset
 struct Settings
 {
 	bool enabled = true;
-	int ai_preset = 3;          // Ghost AI Preset: 0 = Custom Settings (the ini's own values), 1-5 = kAiPresets (default Challenging)
+	int ai_preset = 3;          // Ghost AI Preset: 0 = Custom Settings (the ini's own values), 1-5 = kAiPresets (default Challenging),
+	                            // kAiPresetAddon = an add-on's preset (v2.0 W5 5.8), named by ai_preset_name
+	char ai_preset_name[64] = ""; // [ai] ai_preset_addon: the add-on preset chosen; also while it is still being looked for
 	int reaction_frames = 14;   // perception delay for the opponent's actions
 	int input_read_chance = 0;  // % per opponent move: perceived instantly instead of after the delay
 	bool punish = true;         // always punish when a punisher from the profile fits the window
@@ -522,6 +525,8 @@ struct Settings
 	bool gb_rename = true;          //   "TREASURE BATTLE" -> "GHOST BATTLE" in the menus (gbtext.hpp)
 	bool gb_hide_chests = true;     //   no treasure chest icons on the match HUD (results screen keeps them)
 	bool gb_skip_chest_anim = true; //   no chest opening animation on the results screen (the unlocked-item popups stay; v1.4)
+	bool gb_skip_unlock_popups = false; // no "Unlocked Customization Item" / "Fight Money Obtained" windows; the rewards are still given (v2.0)
+	bool gb_unranked = false;       //   no rank change, no promotion / demotion matches (Ghost Battle, Survival, Tournament, Team Battle); statistics still count (2026-12-24)
 	// Game Modifiers (2026-10-19; offline battles only - mods_tick; Health from the next round, everything else at once)
 	bool mod_no_rage = false;       //   nobody gets rage
 	int mod_health = 100;           //   both players' max health in percent (25-500)
@@ -621,12 +626,21 @@ public:
 		route_ = nullptr, route_ocls_ = Cls::free, route_hp_ = 100, route_dt_ = 0, last_ch_frame_ = -1000, launch_frame_ = -1000, route_tried_ = -1;
 		wall_state_ = kWsNone, wall_jabs_ = 0, prev_wall_react_ = 0, prev_screw_ = 0, last_splat_frame_ = -1000, screw_ours_ = false;
 	}
+	// the fight jumped back in time (T7 Plus's Practice savestate load = the game's own snapshot load): what the last seconds
+	// left behind is no longer true, and the stage's walls may stand again
+	void rewound()
+	{
+		reset();
+		wt_.reset_round();
+		round_full_ = true;
+	}
 
 	bool has_profile(int char_id) const { return profiles.count(char_id) != 0; }
 
 	// Ghost Battle "random player" (ghostbattle.hpp): one recorded player for the current Treasure fight;
 	// otherwise the character's usual profile ([profiles], merged by default)
 	std::map<int, std::vector<std::string>> profile_names; // recorded players per character, best first
+	std::map<std::string, std::wstring> profile_files;     // v2.0 W5: profiles that are not in profiles\ (add-ons): name -> file
 	std::atomic<std::shared_ptr<const Profile>> solo;      // set per fight on the game thread, read by the F1 panel
 	const Profile *active_profile(int ch) const
 	{
@@ -792,6 +806,19 @@ public:
 		}
 
 		const Cls mc = cls(me);
+		// v1.4b (2026-11-28): our OWN move can put us in the juggled state (Zafina's Scarecrow 3+4, move 1762: her df2
+		// route was cut right before its dash, f+3+4 - "interrupted", then the recorded player's air inputs). A launch
+		// always costs health: juggled without losing any = our own airborne move, not a launch.
+		if (mc == Cls::juggled)
+		{
+			if (!juggled_prev_)
+				self_air_ = me.hp >= air_hp_; // into the juggle this frame: hit, or our own move?
+			else if (me.hp < air_hp_)
+				self_air_ = false;            // hit while in it
+		}
+		else
+			self_air_ = false;
+		juggled_prev_ = mc == Cls::juggled, air_hp_ = me.hp;
 		// a chunk in progress is abandoned when we get hit/launched
 		// a chunk in progress is abandoned when we get hit/launched (getup chunks run through juggles)
 		// an air chunk ends on landing, a getup chunk once we're no longer on the floor
@@ -800,7 +827,7 @@ public:
 		if (!playing_.empty() && playing_kind_ == kWakeup && mc != Cls::down)
 			stop("up");
 		if (!playing_.empty() && playing_kind_ != kWakeup && playing_kind_ != kAir && !punish_buffered_ &&
-			(mc == Cls::stun || mc == Cls::juggled))
+			(mc == Cls::stun || (mc == Cls::juggled && !self_air_)))
 			stop("interrupted");
 
 		// frames since our current move began (its move_timer can continue from the move before: Jin's
@@ -1573,6 +1600,17 @@ private:
 				return pdiag_.why = "waiting", false;
 			from = size_t(open - 1 - my_rem);
 		}
+		else if (pick->open >= 0 && pick->press < pick->open)
+		{
+			// a whiff / known window, the author's press buffered in blockstun (v1.4b, 2026-11-28: Julia's df+2,1 whiff
+			// punish only did the first hit - played from the press, the move came out ~9 f before the recording's and
+			// the 1 came too late for the string). Their move came out on their first free frame: start there, so
+			// every later press keeps its distance to the move; a press already let go by then: from its last frame
+			int k = std::min(open, int(pick->inputs.size()) - 1);
+			while (k > 0 && !(pick->inputs[size_t(k)] & ~DIRS))
+				--k;
+			from = size_t(k);
+		}
 		else
 			from = size_t(std::max(0, std::min(open, pick->press - 2)));
 		playing_.assign(pick->inputs.begin() + from, pick->inputs.end());
@@ -1593,6 +1631,8 @@ private:
 	// play one of the author's taunts for our character - in the seconds the winner keeps control
 	static constexpr int kTaunt = 6;
 	bool lost_round_ = false; // step(): this round is lost (K.O.'d / behind on time) - no inputs
+	bool self_air_ = false, juggled_prev_ = false; // juggled by our own move (no health lost) - see step()
+	int32_t air_hp_ = 0;
 	int32_t taunt_prev_hp_ = 100;
 	void taunt_tick(const Snap &me, const Snap &opp)
 	{
@@ -1986,7 +2026,7 @@ private:
 			wall_info = w;
 			return;
 		}
-		const int lm = wt_.level_for(me.py), lo = wt_.level_for(opp.py);
+		const int lm = wt_.level_for(me.py, me.px, me.pz), lo = wt_.level_for(opp.py, opp.px, opp.pz);
 		const walls::Phase *pm = wt_.current(lm), *po = wt_.current(lo);
 		w.level = (*wt_.levels)[lm].name.c_str();
 		float dx = me.px - opp.px, dz = me.pz - opp.pz;
@@ -2261,7 +2301,7 @@ private:
 					return true;
 				}
 			}
-			if (int(rng_() % 100) < (st == kWsCornered ? 45 : 30) && sidestep_away(me, opp, wt_.current(wt_.level_for(me.py))))
+			if (int(rng_() % 100) < (st == kWsCornered ? 45 : 30) && sidestep_away(me, opp, wt_.current(wt_.level_for(me.py, me.px, me.pz))))
 			{
 				last_wall_move_ = frame_;
 				return true;
@@ -2285,7 +2325,7 @@ private:
 				play(in, true, "wall: dash forward, away from the wall", kNeutral);
 				return true;
 			}
-			if (r < 32 && sidestep_away(me, opp, wt_.current(wt_.level_for(me.py))))
+			if (r < 32 && sidestep_away(me, opp, wt_.current(wt_.level_for(me.py, me.px, me.pz))))
 			{
 				last_wall_move_ = frame_;
 				return true;
@@ -2373,6 +2413,9 @@ private:
 		// a chunk recorded in rage (e.g. a Rage Art) is only usable while we are in rage
 		auto usable = [&](const Chunk &c) { return !c.rage || rage; };
 
+		// in the air from our own move (self_air_): nothing new until it lands
+		if (mc == Cls::juggled && self_air_)
+			return;
 		// juggled or knocked down: the player's own air/tech/getup inputs
 		if (mc == Cls::down || mc == Cls::juggled)
 		{

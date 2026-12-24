@@ -23,8 +23,17 @@ constexpr int kSceneCharSelect = 4;
 std::atomic<ULONGLONG> g_cs_armed{ 0 }; // when the redirect was armed (0 = off); it expires after 20 s
 using SceneFn = void(__fastcall *)(uintptr_t, int);
 SceneFn g_scene_orig = nullptr;
+void (*g_scene_cb)(int code) = nullptr; // v2.0 Ghost Tournament: the black curtain on the way back to the bracket
+void (*g_scene_ra_cb)(int code, uintptr_t ra) = nullptr; // v2.0 W4: with the caller (exe offset) - Stage Select's own way out
+int (*g_scene_fix)(int code, uintptr_t ra) = nullptr; // v2.0 (2026-12-25, vs_ghost.hpp): the scene the game is really given
 void __fastcall scene_hook(uintptr_t mgr, int code)
 {
+	if (g_scene_fix)
+		code = g_scene_fix(code, uintptr_t(_ReturnAddress()) - t7::exe_base());
+	if (g_scene_cb)
+		g_scene_cb(code);
+	if (g_scene_ra_cb)
+		g_scene_ra_cb(code, uintptr_t(_ReturnAddress()) - t7::exe_base());
 	const ULONGLONG armed = g_cs_armed;
 	if (armed && GetTickCount64() - armed < 20000 && code != kSceneCharSelect)
 	{
@@ -34,6 +43,9 @@ void __fastcall scene_hook(uintptr_t mgr, int code)
 	}
 	else
 		logf("gb: scene request %d from exe+0x%llX", code, (unsigned long long)(uintptr_t(_ReturnAddress()) - t7::exe_base()));
+	if (code == 12)
+		quitfix::on_quit(); // leaving the game (quitfix.hpp)
+	secret::on_scene(code); // v2.0 W6: leaving Ghost Battle / an unfinished match resets the streak
 	g_scene_orig(mgr, code);
 }
 std::atomic<int> g_state{ kIdle };
@@ -79,11 +91,26 @@ void native_tick_guarded()
 	native_tick();
 }
 
+void (*g_frame_cb)() = nullptr; // v2.0: called every frame on the game thread (Ghost Tournament spectating)
+std::atomic<int> g_frame_via{ 0 };
+inline void g_frame_from_xi() { g_frame_via = 1; }
+inline void g_frame_from_im() { g_frame_via = 2; }
+// v2.0 Ghost Tournament spectating: a Confirm for whichever player asks within 60 ms of this time (Character Select of a
+// spectated match is confirmed for the player; which player index it reads with is not known - all are answered)
+std::atomic<ULONGLONG> g_confirm_pulse{ 0 };
+// any menu buttons for ~60 ms (Up 1, Down 2, Left 4, Right 8, Confirm 0x1000, Cancel 0x2000): the spectated match's
+// skip popup is reached through the hidden pause menu (mode_tournament.hpp)
+std::atomic<ULONGLONG> g_pulse_t{ 0 };
+std::atomic<uint32_t> g_pulse_bits{ 0 };
+inline void pulse(uint32_t bits) { g_pulse_bits = bits, g_pulse_t = GetTickCount64(); }
+void (*g_decide_cb)(int idx) = nullptr; // a game dialog's Decide (row index)
 DWORD WINAPI xi_hook(DWORD i, XINPUT_STATE *s)
 {
 	const DWORD r = g_xi_orig(i, s);
 	if (i == 0)
 		native_tick_guarded();
+	if (i == 0 && g_frame_cb)
+		g_frame_from_xi(), g_frame_cb();
 	const int st = g_state;
 	// Simple Select reads the pads itself. With the dialog's menu input hooked (in_rep_hook / in_trig_hook) the pads
 	// pass through too: our menu reads them from the game's merged input and the window gets nothing (author
@@ -99,8 +126,9 @@ DWORD WINAPI xi_hook(DWORD i, XINPUT_STATE *s)
 }
 
 struct Item { std::string label; int action; int ch = -1; std::wstring name; std::string choice, desc; };
-enum Action { kRematch, kRematchStage, kNext, kSpecific, kCharSelect, kMainMenu };
+enum Action { kRematch, kRematchStage, kNext, kSpecific, kCharSelect, kMainMenu, kSurvivalNext, kSecretYes, kSecretNo, kContinue };
 std::vector<Item> g_items;
+std::string g_message; // the window's message line (DT_Message_mc; empty in Ghost Battle - Survival's streak)
 std::atomic<int> g_sel{ 0 };
 // native look: one row per item in the game's vertical button list (the VS end-of-match menu shows 5 there,
 // test 2026-10-19, so the movie has more than the 3 slots the Treasure window uses). A row can hold several
@@ -171,12 +199,27 @@ void __fastcall decide_hook(uintptr_t dlg, int idx)
 	}
 	const bool ours = g_built && dlg == g_dialog;
 	logf("gbm: dialog Decide idx %d%s, called from%s", idx, ours ? " (our window)" : "", chain.c_str());
+	if (g_decide_cb && !ours)
+		g_decide_cb(idx);
 	g_decide_orig(dlg, ours ? int(g_row) : idx);
 }
 
+// v2.0 W3 VS Team Battle (team_vs.hpp): a result window of another mode taken over the same way - g_ext_rows(dlg)
+// > 0 = our row count for this window's build (the game's SetButtonType gets it), g_ext_built(dlg) after the build,
+// g_ext_cursor(dlg, idx) after each cursor move
+int (*g_ext_rows)(uintptr_t dlg) = nullptr;
+void (*g_ext_built)(uintptr_t dlg) = nullptr;
+void (*g_ext_cursor)(uintptr_t dlg, int idx) = nullptr;
+void (*g_ext_tick)(uintptr_t dlg) = nullptr; // after each update of any dialog
+// v2.0 task 2 VS Ghost Opponent (vs_ghost.hpp): g_ext_seen(dlg) after the build of any window that is not ours (the
+// game's own rows kept), g_ext_in(dlg, &bits, pressed) = the menu buttons a window reads (it may take bits away)
+void (*g_ext_seen)(uintptr_t dlg) = nullptr;
+void (*g_ext_in)(uintptr_t dlg, uint32_t *out, bool trig) = nullptr;
 void __fastcall cursor_hook(uintptr_t dlg, int idx)
 {
 	g_cursor_orig(dlg, idx);
+	if (g_ext_cursor)
+		g_ext_cursor(dlg, idx);
 	if (t7::read_global(t7::kBattleType) == t7::kBattleTreasure)
 		g_dialog = dlg, ++g_cursor_seq;
 }
@@ -196,6 +239,15 @@ using InGetFn = uint32_t *(__fastcall *)(uintptr_t, uint32_t *);
 InGetFn g_in_rep_orig = nullptr, g_in_trig_orig = nullptr;
 std::atomic<uint32_t> g_in_trig{ 0 }; // pressed bits for our menu (game thread -> tick)
 std::atomic<int> g_press_idx{ -1 };    // the native option to confirm: 0 = next match / start over, 1 = end
+// a second game dialog driven by the mod (v2.0 Ghost Tournament options, mode_tournament.hpp): its menu input goes to
+// g_foreign_trig instead of the window, its per-frame update calls g_foreign_tick, and g_foreign_confirm (row index)
+// hands it one confirm to finish it the game's way
+std::atomic<uint32_t> g_menu_inject{ 0 }; // menu buttons pressed once for the player (mode_tournament.hpp: start a match)
+void (*g_tourney_result)(bool won, int mine, int theirs, int my_char) = nullptr; // a Ghost Tournament match ended (mode_tournament.hpp)
+std::atomic<uintptr_t> g_foreign_dlg{ 0 };
+std::atomic<uint32_t> g_foreign_trig{ 0 };
+std::atomic<int> g_foreign_confirm{ -1 };
+void (*g_foreign_tick)() = nullptr;
 bool in_ours()
 {
 	const int st = g_state;
@@ -204,15 +256,33 @@ bool in_ours()
 uint32_t *__fastcall in_rep_hook(uintptr_t dlg, uint32_t *out)
 {
 	uint32_t *r = g_in_rep_orig(dlg, out);
-	if (in_ours())
+	if (in_ours() || (dlg && dlg == g_foreign_dlg))
 		*out = 0; // the game's cursor never moves under our menu
+	else if (g_ext_in)
+		g_ext_in(dlg, out, false);
 	return r;
 }
 uint32_t *__fastcall in_trig_hook(uintptr_t dlg, uint32_t *out)
 {
 	uint32_t *r = g_in_trig_orig(dlg, out);
-	if (!in_ours())
+	if (dlg && dlg == g_foreign_dlg)
+	{
+		if (const int idx = g_foreign_confirm.exchange(-1); idx >= 0)
+		{
+			*reinterpret_cast<int32_t *>(dlg + 0xB4) = idx, *reinterpret_cast<int32_t *>(dlg + 0xE4) = idx;
+			*out = kInConfirm;
+			return r;
+		}
+		g_foreign_trig.fetch_or(*out);
+		*out = 0;
 		return r;
+	}
+	if (!in_ours())
+	{
+		if (g_ext_in)
+			g_ext_in(dlg, out, true);
+		return r;
+	}
 	if (g_state == kOpen)
 	{
 		if (const uint32_t m = *out)
@@ -248,6 +318,10 @@ void __fastcall dlg_update_hook(uintptr_t dlg, uintptr_t a2, uintptr_t a3, uintp
 	if (t7::read_global(t7::kBattleType) == t7::kBattleTreasure && t7::read_global(kResultMenu) != 0)
 		native_tick_guarded();
 	g_dlg_update_orig(dlg, a2, a3, a4);
+	if (g_ext_tick)
+		g_ext_tick(dlg);
+	if (dlg && dlg == g_foreign_dlg && g_foreign_tick) // after the window's own update: its build (0x49D600) is done
+		g_foreign_tick();
 }
 
 uintptr_t dlg_wrapper()
@@ -312,6 +386,15 @@ bool native_build(uintptr_t w)
 	logf("gbm: native build: labels");
 	for (int r = 0; r < int(g_rows.size()); ++r)
 		set_label(w, r);
+	// Survival's streak line / W6's challenge question at the top of the window (the field the game leaves empty here);
+	// set even when empty, so a rebuild (W6: No -> the usual rows) clears the question
+	{
+		GVal m[2];
+		m[0].type = 6, m[0].data = uint64_t(uintptr_t(g_message.c_str()));
+		m[1].type = 5;
+		gb::fn<uintptr_t(__fastcall *)(uintptr_t, const char *, GVal *, int)>(kInvoke)(
+			w, "_root.WindowArea_mc.Window_mc.WindowContents_mc.DT_Message_mc.SetHtmlText", m, 2);
+	}
 	logf("gbm: native build: Start");
 	// as the game's own build (0x49D600) goes on: play the window's "Start" (the movie lays the buttons out
 	// then - layout + labels alone changed nothing on screen), then "Off" on unused slots
@@ -332,7 +415,7 @@ bool native_build(uintptr_t w)
 constexpr uintptr_t kSsCreate = 0x3F25B0, kSsDestroy = 0x556440, kCharSelectOwner = 0x34D5B90, kOwnerVtable = 0x27DE610;
 struct SsResult { int p1_char = -1, p1_slot = 0, p1_side = 0, cpu_char = -1, cpu_slot = 0, cpu_side = 0, p1_listed = -1, cpu_listed = -1; bool cancelled = true; };
 uintptr_t g_ss_obj = 0, g_ss_owner = 0;
-int g_ss_cpu_last = -1; // the CPU list position char_refresh_hook last settled on (game thread; -1 = none yet)
+int g_ss_cpu_last[2] = { -1, -1 }; // per panel: the list position char_refresh_hook last settled on (game thread; -1 = none yet)
 bool ss_open()
 {
 	const uintptr_t base = t7::exe_base();
@@ -343,7 +426,7 @@ bool ss_open()
 		return false;
 	}
 	g_ss_owner = uintptr_t(own);
-	g_ss_cpu_last = -1;
+	g_ss_cpu_last[0] = g_ss_cpu_last[1] = -1;
 	gb::ss_clean_costumes();
 	g_ss_obj = gb::fn<uintptr_t(__fastcall *)(uintptr_t)>(kSsCreate)(g_ss_owner + 0x50);
 	if (g_ss_obj)
@@ -374,7 +457,9 @@ bool ss_poll(SsResult &r) // true once it is finished (then it is closed)
 	return true;
 }
 
+void (*g_game_tick)() = nullptr; // game thread, every frame of the menu tick (set by headers included later; both builds)
 #ifndef T7_PUBLIC
+void (*g_dev_game_tick)() = nullptr; // game-thread hook for dev recon code
 // dev test (Ctrl+End): open it anywhere (e.g. in a fight) and log the result
 std::atomic<bool> g_ss_req{ false };
 bool g_ss_test = false;
@@ -403,7 +488,42 @@ constexpr StageEntry kStageMenu[] = { { -1, "Random" }, { 0, "Mishima Dojo" }, {
 	{ 39, "Kinder Gym" }, { 40, "Infinite Azure" }, { 41, "Geometric Plane" }, { 51, "Howard Estate" }, { 52, "Hammerhead" },
 	{ 55, "Infinite Azure (night)" }, { 56, "Last Day on Earth" }, { 57, "Cave of Enlightenment" }, { 58, "Vermillion Gates" },
 	{ 59, "Island Paradise" } };
-int g_ss_stage = 0; // index into kStageMenu (game thread)
+int g_ss_stage = 0; // index into stage_menu() (game thread)
+// W4 4.7 (author 2026-12-05): the row = the game's stages, then the Custom Slots in slot order (after Island Paradise);
+// a Custom Slot's id is its own stage id (gb::set_stage / csf::fight_stage make the fight). None online.
+struct StagePick { int id; std::string name; };
+std::vector<StagePick> stage_menu()
+{
+	// v2.0 W5 5.10 (author 2026-12-05: the mod's own Ghost Battle menus follow Text add-ons, "for names only"): a
+	// stage a Text add-on renames is listed under that name
+	std::vector<StagePick> v;
+	for (const StageEntry &e : kStageMenu)
+	{
+		const std::string n = e.id >= 0 ? addons::menu_stage_name(e.id) : std::string();
+		v.push_back({ e.id, n.empty() ? std::string(e.name) : n });
+	}
+	for (const csf::FightSlot &f : csf::fight_slots())
+	{
+		const std::string n = addons::menu_stage_mod_name(f.name);
+		v.push_back({ f.id, n.empty() ? f.name : n });
+	}
+	return v;
+}
+// The direction of the last Left / Right the game's own menu input reported while Simple Select is open
+// (menu_rep_hook / menu_trig_hook below: keyboard and pads through the player's own bindings). Fix of 2026-12-05
+// (author: on the keyboard, Left stepped the Stage row forward like Right): the Side row only FLIPS, so the
+// direction has to come from the input - and it was read from the XInput pads and the Left ARROW key alone, so
+// any other key or device bound to Left counted as Right.
+std::atomic<int> g_ss_dir{ 0 };
+std::atomic<ULONGLONG> g_ss_dir_t{ 0 };
+void ss_note_dir(const uint32_t *out)
+{
+	if (!out || g_state != kSimple)
+		return;
+	const uint32_t d = *out & (kInLeft | kInRight);
+	if (d == kInLeft || d == kInRight)
+		g_ss_dir = d == kInLeft ? -1 : 1, g_ss_dir_t = GetTickCount64();
+}
 using SideRefreshFn = void(__fastcall *)(uintptr_t, int);
 SideRefreshFn g_side_refresh_orig = nullptr;
 void __fastcall side_refresh_hook(uintptr_t obj, int panel)
@@ -414,16 +534,25 @@ void __fastcall side_refresh_hook(uintptr_t obj, int panel)
 	{
 		*reinterpret_cast<volatile int32_t *>(obj + 0xA00 + 0x218) = shown; // no side change: the stage instead
 		bool left = false;
-		for (DWORD i = 0; i < 4; ++i)
+		const ULONGLONG dir_t = g_ss_dir_t;
+		const bool from_game = dir_t && GetTickCount64() - dir_t < 250; // the press that made this flip
+		if (from_game)
+			left = g_ss_dir < 0;
+		else // the menu input hooks are not on: the pads and the arrow key, as before
 		{
-			XINPUT_STATE xs{};
-			if (g_xi_orig && g_xi_orig(i, &xs) == ERROR_SUCCESS)
-				left |= (xs.Gamepad.wButtons & XINPUT_GAMEPAD_DPAD_LEFT) || xs.Gamepad.sThumbLX < -16000;
+			for (DWORD i = 0; i < 4; ++i)
+			{
+				XINPUT_STATE xs{};
+				if (g_xi_orig && g_xi_orig(i, &xs) == ERROR_SUCCESS)
+					left |= (xs.Gamepad.wButtons & XINPUT_GAMEPAD_DPAD_LEFT) || xs.Gamepad.sThumbLX < -16000;
+			}
+			left |= (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
 		}
-		left |= (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
-		const int n = int(std::size(kStageMenu));
-		g_ss_stage = (g_ss_stage + (left ? n - 1 : 1)) % n;
-		logf("simple select: stage %s", kStageMenu[g_ss_stage].name);
+		const std::vector<StagePick> menu = stage_menu();
+		const int n = int(menu.size());
+		g_ss_stage = (std::min(g_ss_stage, n - 1) + (left ? n - 1 : 1)) % n;
+		logf("simple select: stage %s (%s, read from %s)", menu[size_t(g_ss_stage)].name.c_str(), left ? "left" : "right",
+			from_game ? "the game's menu input" : "the pads / arrow key");
 		return;
 	}
 	g_side_refresh_orig(obj, panel);
@@ -444,13 +573,106 @@ int ss_char_at(uintptr_t obj, int pos)
 }
 using CharRefreshFn = void(__fastcall *)(uintptr_t, int);
 CharRefreshFn g_char_refresh_orig = nullptr;
-void __fastcall char_refresh_hook(uintptr_t obj, int panel)
+// v2.0 W7 Mokujin M3 (2026-12-22, author: never in the CPU's list, never a Ghost Battle opponent): the list position the CPU's row
+// skips in every Simple Select (his entry; -1 = none) and a call before each refresh (moku_names.hpp)
+int (*g_ss_hidden_pos)(uintptr_t obj) = nullptr;
+void (*g_ss_refresh_cb)(uintptr_t obj, int panel) = nullptr;
+uintptr_t g_ss_cpu_obj[2] = {}; // the object g_ss_cpu_last[panel] belongs to
+// v2.0 task 2 / 3 (2026-12-24, vs_ghost.hpp): VS Ghost Opponent / Ghost VS Ghost run VS's two-player Simple Select, where a Ghost's
+// panel may be either (or both): g_ss_hide_panels(obj) = bit k set = panel k's list skips the hidden entry (-1 = the usual: panel 1);
+// g_ss_slot_of(obj, panel, slot) = the controller slot whose buttons that panel really gets (the mode routes the player's to it)
+int (*g_ss_hide_panels)(uintptr_t obj) = nullptr;
+int (*g_ss_slot_of)(uintptr_t obj, int panel, int slot) = nullptr;
+int ss_hide_mask(uintptr_t obj) { const int m = g_ss_hide_panels && obj ? g_ss_hide_panels(obj) : -1; return m >= 0 ? m : 2; }
+bool ss_hides(uintptr_t obj, int panel) { return (panel == 0 || panel == 1) && ((ss_hide_mask(obj) >> panel) & 1); }
+uintptr_t ss_panel(uintptr_t obj, int panel) { return obj + 0x688 + uintptr_t(panel & 1) * 0x378; }
+struct { uintptr_t obj = 0; int panel = 1, pre = -1, pos = -1; } g_ss_keep; // ss_input_hook: the position it set before the game's step, the one before that
+bool ss_cpu_shows(uintptr_t obj, int q, int hidden, bool ghosts)
 {
 	const ghost::Brain *b = g_brain;
+	return q != hidden && (!ghosts || (b && b->profiles.count(ss_char_at(obj, q))));
+}
+// The CPU row's left / right (2026-12-22, author: holding right ran round and round past the last Ghost (Leroy) / past Lidia - the game
+// itself wraps at the list's ends only on a PRESS and stops there while the button is HELD). The panel's input 0x479C10(obj, task, panel)
+// steps +0x220 (exe 0x479E2D left / 0x479E76 right; trigger bits from 0x3ED5F0 wrap, repeat bits from 0x3ED510 stop at the end; input
+// object [0x34D5B78], player = obj +0x641 ? panel : 2; left = bit 2, right = bit 3, left first) and refreshes (0x47C010) at its end.
+// With entries the CPU row does not show, the position is set before the call so that the game's own step lands on the next shown entry
+// (a press may wrap), or - held, none left that way - on the list's real end, where the game stops silently; the refresh inside the call
+// and the code after it put the old position back whenever the game did not step (g_ss_keep).
+constexpr uintptr_t kSsInput = 0x479C10, kInputObj = 0x34D5B78, kInTrig = 0x3ED5F0, kInRep = 0x3ED510;
+using SsInputFn = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, int);
+SsInputFn g_ss_input_orig = nullptr;
+uintptr_t __fastcall ss_input_hook(uintptr_t obj, uintptr_t task, int panel)
+{
+	const ghost::Brain *b = g_brain;
+	const bool ghosts = b && !b->profiles.empty() && obj && obj == g_ss_obj;
+	const int hidden = g_ss_hidden_pos && obj ? g_ss_hidden_pos(obj) : -1;
+	const uintptr_t p = ss_panel(obj, panel), base = t7::exe_base();
+	int32_t pos = -1, row = -1;
+	uint64_t count = 0, in = 0;
+	uint8_t on = 0, decided = 1, two = 0;
+	float wait = 1.f;
+	if (!obj || !ss_hides(obj, panel) || (!ghosts && hidden < 0) || !t7::rd(obj + 0x642, on) || !on || !t7::rd(p + 0x256, decided) || decided == 1 ||
+		!t7::rd(p + 0x20C, row) || row != 0 || !t7::rd(obj + 0x5C8, wait) || wait > 0.f || !t7::rd(p + 0x220, pos) || !t7::rd(obj + 0x680, count) ||
+		count < 2 || count >= 256 || pos < 0 || pos >= int(count) || !t7::rd(base + kInputObj, in) || !in)
+		return g_ss_input_orig(obj, task, panel);
+	t7::rd(obj + 0x641, two);
+	int player = two ? panel : 2;
+	if (g_ss_slot_of)
+		player = g_ss_slot_of(obj, panel, player);
+	uint32_t trig = 0, rep = 0;
+	gb::fn<void(__fastcall *)(uintptr_t, uint32_t *, int)>(kInTrig)(uintptr_t(in), &trig, player);
+	gb::fn<void(__fastcall *)(uintptr_t, uint32_t *, int)>(kInRep)(uintptr_t(in), &rep, player);
+	const bool left = ((trig | rep) >> 2) & 1, right = !left && (((trig | rep) >> 3) & 1);
+	if (!left && !right)
+		return g_ss_input_orig(obj, task, panel);
+	const bool press = ((trig >> (left ? 2 : 3)) & 1) != 0;
+	const int n = int(count), step = left ? -1 : 1;
+	int to = -1;
+	for (int k = 1, q = pos; k < n; ++k)
+	{
+		q += step;
+		if (q < 0 || q >= n)
+		{
+			if (!press)
+				break; // held: the game stops at the end
+			q = (q + n) % n;
+		}
+		if (ss_cpu_shows(obj, q, hidden, ghosts))
+		{
+			to = q;
+			break;
+		}
+	}
+	const int pre = to >= 0 ? (right ? (to == 0 ? n - 1 : to - 1) : (to == n - 1 ? 0 : to + 1)) : (right ? n - 1 : 0);
+	g_ss_keep.obj = obj, g_ss_keep.panel = panel, g_ss_keep.pre = pre, g_ss_keep.pos = pos;
+	*reinterpret_cast<volatile int32_t *>(p + 0x220) = pre;
+	const uintptr_t r = g_ss_input_orig(obj, task, panel);
+	int32_t now = -1;
+	if (t7::rd(p + 0x220, now) && now == pre)
+		*reinterpret_cast<volatile int32_t *>(p + 0x220) = pos; // the game did not step (held at the end, or no input taken)
+	else if (to >= 0 && now == to)
+		g_ss_cpu_last[panel & 1] = to;
+	g_ss_keep = {};
+	return r;
+}
+void __fastcall char_refresh_hook(uintptr_t obj, int panel)
+{
+	if (g_ss_refresh_cb && obj)
+		g_ss_refresh_cb(obj, panel);
+	if (obj && g_ss_keep.obj == obj && g_ss_keep.panel == panel)
+		if (int32_t cur = -1; t7::rd(ss_panel(obj, panel) + 0x220, cur) && cur == g_ss_keep.pre)
+			*reinterpret_cast<volatile int32_t *>(ss_panel(obj, panel) + 0x220) = g_ss_keep.pos; // inside ss_input_hook's call: the game did not step
+	const ghost::Brain *b = g_brain;
+	const bool ghosts = b && !b->profiles.empty() && obj && obj == g_ss_obj; // Ghost Battle's own: Ghost characters only
+	const int hidden = g_ss_hidden_pos && obj ? g_ss_hidden_pos(obj) : -1;
 	int32_t pos = 0, shown = 0;
 	uint64_t count = 0;
-	const uintptr_t p = obj + 0xA00;
-	if (b && !b->profiles.empty() && obj && obj == g_ss_obj && panel == 1 && t7::rd(p + 0x220, pos) && t7::rd(p + 0x224, shown) &&
+	const uintptr_t p = ss_panel(obj, panel);
+	const bool hides = obj && ss_hides(obj, panel);
+	if (hides && obj != g_ss_cpu_obj[panel & 1])
+		g_ss_cpu_obj[panel & 1] = obj, g_ss_cpu_last[panel & 1] = -1;
+	if ((ghosts || hidden >= 0) && hides && t7::rd(p + 0x220, pos) && t7::rd(p + 0x224, shown) &&
 		pos != shown && t7::rd(obj + 0x680, count) && count > 0 && count < 256)
 	{
 		const int n = int(count);
@@ -458,7 +680,7 @@ void __fastcall char_refresh_hook(uintptr_t obj, int panel)
 		// the old guess from +0x224 said "left", since +0x224 does not follow our skip): the left / right handler
 		// (exe+0x479E2D / 0x479E76) steps +0x220 by one from where WE put it, so compare with our own last position
 		int step;
-		const int last = g_ss_cpu_last;
+		const int last = g_ss_cpu_last[panel & 1];
 		if (last >= 0 && last < n && pos != last)
 		{
 			const int d = (pos - last + n) % n;
@@ -471,15 +693,16 @@ void __fastcall char_refresh_hook(uintptr_t obj, int panel)
 		}
 		int k = 0;
 		const int asked = pos;
-		while (k++ < n && !b->profiles.count(ss_char_at(obj, pos)))
+		const auto ok = [&](int q) { return ss_cpu_shows(obj, q, hidden, ghosts); };
+		while (k++ < n && !ok(pos))
 			pos = (pos + step + n) % n;
 		*reinterpret_cast<volatile int32_t *>(p + 0x220) = pos;
 		if (pos == shown) // the refresh would see nothing to do: -1 = "refresh", as the game sets it (exe+0x47A8A4)
 			*reinterpret_cast<volatile int32_t *>(p + 0x224) = -1;
-		g_ss_cpu_last = pos;
+		g_ss_cpu_last[panel & 1] = pos;
 		if (pos != asked)
-			logf("simple select: CPU list position %d (char %d) -> %d (char %d, a Ghost; from %d, step %+d, shown %d)", asked,
-				ss_char_at(obj, asked), pos, ss_char_at(obj, pos), last, step, shown);
+			logf("simple select: CPU list position %d (char %d%s) -> %d (char %d%s; from %d, step %+d, shown %d)", asked,
+				ss_char_at(obj, asked), asked == hidden ? ", Mokujin's entry" : "", pos, ss_char_at(obj, pos), ghosts ? ", a Ghost" : "", last, step, shown);
 	}
 	g_char_refresh_orig(obj, panel);
 }
@@ -494,7 +717,12 @@ void ss_stage_texts() // game thread: the CPU's row 2 shows the stage
 			w, var, lang_code(), text, false, false, 0x400);
 	};
 	set("$OptionName_R2", "Stage");
-	set("$OptionValue_R2", kStageMenu[g_ss_stage].name);
+	{
+		const std::vector<StagePick> menu = stage_menu();
+		if (g_ss_stage < 0 || g_ss_stage >= int(menu.size()))
+			g_ss_stage = 0; // a Custom Slot that is gone: Random
+		set("$OptionValue_R2", menu[size_t(g_ss_stage)].name.c_str());
+	}
 }
 
 // "Choose a specific Opponent and Stage" (author's design, v1.2a): Simple Select opens over the result window; the
@@ -558,7 +786,10 @@ void simple_tick() // game thread, while g_state == kSimple
 			c.name = gb::ghost_name(it->second[gb::g_rng() % it->second.size()]);
 	}
 	gb::ss_costume(c.ch, r.cpu_slot, c.costume, c.own, r.cpu_listed);
-	c.stage = kStageMenu[g_ss_stage].id; // -1 = Random (the usual random stage)
+	{
+		const std::vector<StagePick> menu = stage_menu();
+		c.stage = menu[size_t(g_ss_stage >= 0 && g_ss_stage < int(menu.size()) ? g_ss_stage : 0)].id; // -1 = Random (the usual random stage)
+	}
 	c.my_ch = r.p1_char;
 	if (r.p1_char >= 0)
 		gb::ss_costume(r.p1_char, r.p1_slot, c.my_costume, c.my_own, r.p1_listed);
@@ -592,8 +823,14 @@ void native_tick()
 		ui_sound(0x110);
 	hud::tick();
 	warmup_hud::tick();
+	secret::frame(); // v2.0 W6: the streak's bookkeeping (mode_secret.hpp)
+	boss::frame();   // v2.0 W6 Build 1: the secret boss herself (secret_boss.hpp)
+	if (g_game_tick)
+		g_game_tick(); // v2.0 W7 Mokujin (both builds since 2026-12-22): moku_test.hpp / moku_model.hpp
 #ifndef T7_PUBLIC
 	ss_test_tick();
+	if (g_dev_game_tick)
+		g_dev_game_tick(); // RECON (v2.0 spikes): set by recon headers included later
 #endif
 	if (g_state == kSimple)
 		return simple_tick();
@@ -646,14 +883,234 @@ std::string char_name(ghost::Brain *b, int ch)
 	return out;
 }
 
+// ... for the end-of-match menu's rows: the name a Text add-on gives the character, else the mod's own (5.10)
+std::string menu_char_name(ghost::Brain *b, int ch)
+{
+	const std::string n = addons::menu_char_name(ch);
+	return n.empty() ? char_name(b, ch) : n;
+}
+
 std::mutex g_open_mx;
 bool try_open(ghost::Brain *b); // open() once per result window, from whichever thread sees it first
 
 void make_rows(); // the rows from g_items
+
+// v2.0 Survival (design doc section 6): win -> "N wins", Next Battle / Return to Main Menu; loss -> "Total Wins: N"
+// (+ best / new record), Return to Main Menu only. The streak and the carried health are taken here, once per result.
+bool survival_items(ghost::Brain *b)
+{
+	if (modes::g_active != modes::kSurvival)
+		return false;
+	const uintptr_t me = gb::player_info(1);
+	int32_t side = 0;
+	if (me)
+		t7::rd(me + 0x68, side);
+	side = side ? 1 : 0;
+	const int mine = t7::read_global(0x34CD4E0 + (side ? 0x110 : 0x20)), theirs = t7::read_global(0x34CD4E0 + (side ? 0x20 : 0x110));
+	const bool won = mine > theirs;
+	if (won)
+	{
+		++modes::g_survival_wins;
+		const int pm = g_fight_permille[side];
+		g_carry_side = side;
+		g_carry_permille = pm >= 0 ? pm : 1000;
+		logf("survival: health at the end of the fight %d.%d%%", g_carry_permille / 10, g_carry_permille % 10);
+		char m[64];
+		snprintf(m, sizeof m, "%d %s", modes::g_survival_wins, modes::g_survival_wins == 1 ? "win" : "wins");
+		g_message = m;
+		auto by_char = gb::ghosts_by_char(b);
+		by_char.erase(gb::g_cur_ch);
+		Item next{ "Next Battle", kSurvivalNext, -1, {}, "Next Battle" };
+		if (!by_char.empty())
+		{
+			auto it = by_char.begin();
+			std::advance(it, gb::g_rng() % by_char.size());
+			next.ch = it->first, next.name = gb::ghost_name(it->second[gb::g_rng() % it->second.size()]);
+		}
+		next.desc = "Fight the next Ghost. Your health carries over, plus 10%.";
+		g_items.push_back(next);
+	}
+	else
+	{
+		const int total = modes::g_survival_wins, best = modes::survival_best();
+		char m[96];
+		if (total > best)
+		{
+			modes::set_int("survival_best", total);
+			snprintf(m, sizeof m, "Total Wins: %d   New record!", total);
+		}
+		else
+			snprintf(m, sizeof m, "Total Wins: %d   Best: %d", total, best);
+		g_message = m;
+		g_carry_permille = -1;
+		logf("survival: run over - %d wins (best %d)", total, std::max(total, best));
+	}
+	Item quit{ "Return to Main Menu", kMainMenu, -1, {}, "Main Menu" };
+	quit.desc = won ? "End the Survival run and return to the Main Menu." : "Return to the Main Menu.";
+	g_items.push_back(quit);
+	logf("survival: fight %s (%d-%d) - %s", won ? "won" : "lost", mine, theirs, g_message.c_str());
+	return true;
+}
+
+// v2.0 W3 Team Battle (design doc section 5; author 2026-11-25): the loser's fighter is out, both on a draw; the winner
+// stays with their health (+10% next fight). More to come: "Next Battle" / "Return to Main Menu"; a team out: "Player 1
+// wins!" / "CPU wins!" / "Draw" (Return to Character Select comes with the team select, W3 step 5).
+bool team_items()
+{
+	if (modes::g_active != modes::kTeam)
+		return false;
+	modes::Team &t = modes::g_team;
+	const uintptr_t me = gb::player_info(1);
+	int32_t side = 0;
+	if (me)
+		t7::rd(me + 0x68, side);
+	side = side ? 1 : 0;
+	const int mine = t7::read_global(0x34CD4E0 + (side ? 0x110 : 0x20)), theirs = t7::read_global(0x34CD4E0 + (side ? 0x20 : 0x110));
+	const int pm[2] = { g_fight_permille[side].load(), g_fight_permille[side ^ 1].load() }; // [0] the player's fighter, [1] the CPU's
+	const char *how = mine > theirs ? "won" : mine < theirs ? "lost" : "draw";
+	if (mine >= theirs)
+		++t.at[1]; // the CPU's fighter is out
+	if (mine <= theirs)
+		++t.at[0]; // the player's fighter is out
+	++t.fights;
+	g_carry_permille = -1;
+	if (mine != theirs && !t.over())
+	{
+		const int w = mine > theirs ? 0 : 1; // the winner stays: their health carries over
+		g_carry_side = w == 0 ? side : side ^ 1;
+		g_carry_permille = pm[w] >= 0 ? pm[w] : 1000;
+	}
+	logf("team: fight %d %s (%d-%d, health you %d / cpu %d permille) - left: you %d, cpu %d%s", t.fights, how, mine, theirs, pm[0], pm[1],
+		int(t.ch[0].size()) - std::min(t.at[0], int(t.ch[0].size())), int(t.ch[1].size()) - std::min(t.at[1], int(t.ch[1].size())),
+		g_carry_permille >= 0 ? (g_carry_side == side ? " - your fighter stays" : " - the CPU's fighter stays") : "");
+	if (t.over())
+	{
+		const bool you_out = t.at[0] >= int(t.ch[0].size()), cpu_out = t.at[1] >= int(t.ch[1].size());
+		g_message = you_out && cpu_out ? "Draw" : cpu_out ? "Player 1 wins!" : "CPU wins!";
+		logf("team: run over - %s", g_message.c_str());
+	}
+	else
+	{
+		Item next{ "Next Battle", kSurvivalNext, -1, {}, "Next Battle" };
+		next.desc = "Fight the next battle. The winner's health carries over, plus 10%.";
+		g_items.push_back(next);
+	}
+	Item quit{ "Return to Main Menu", kMainMenu, -1, {}, "Main Menu" };
+	quit.desc = t.over() ? "Return to the Main Menu." : "End the Team Battle and return to the Main Menu.";
+	g_items.push_back(quit);
+	return true;
+}
+
+void confirm(ghost::Brain *b);
+// v2.0 Ghost Tournament match (W2 step 5): the result goes to the bracket and the window is left straight away through
+// its own "Return to Main Menu" (the tournament reopens the bracket on the main menu)
+// the result window of a tournament fight closes itself at once: its movie is not shown (author's test 2026-11-23: it
+// flashed up after the win pose); _root scaled to 0, put back when the bracket is shown (restore_tourney_result)
+uintptr_t g_tr_w = 0;
+double g_tr_sx = 100, g_tr_sy = 100;
+void restore_tourney_result()
+{
+	if (!g_tr_w)
+		return;
+	hud::DisplayInfo di;
+	if (hud::clip_info(g_tr_w, "_root", di, 0))
+		hud::di_d(di, 0x18) = g_tr_sx, hud::di_d(di, 0x20) = g_tr_sy, hud::clip_info(g_tr_w, "_root", di, 0x18);
+	g_tr_w = 0;
+}
+bool tournament_items()
+{
+	if (modes::g_active != modes::kTournament)
+		return false;
+	if (const uintptr_t w = dlg_wrapper(); w && !g_tr_w)
+	{
+		hud::DisplayInfo di;
+		if (hud::clip_info(w, "_root", di, 0))
+		{
+			g_tr_sx = hud::di_d(di, 0x18), g_tr_sy = hud::di_d(di, 0x20), g_tr_w = w;
+			hud::di_d(di, 0x18) = 0, hud::di_d(di, 0x20) = 0;
+			hud::clip_info(w, "_root", di, 0x18);
+		}
+	}
+	const uintptr_t me = gb::player_info(1);
+	int32_t side = 0;
+	if (me)
+		t7::rd(me + 0x68, side);
+	side = side ? 1 : 0;
+	const int mine = t7::read_global(0x34CD4E0 + (side ? 0x110 : 0x20)), theirs = t7::read_global(0x34CD4E0 + (side ? 0x20 : 0x110));
+	logf("tourney: match over %d-%d", mine, theirs);
+	gb::renamed_restore(); // the ranked ghost gets its own name back
+	int32_t my_char = -1;
+	t7::rd(t7::exe_base() + (side ? t7::kLiveP2 : t7::kLiveP1) + 0xDC, my_char);
+	if (g_tourney_result)
+		g_tourney_result(mine > theirs, mine, theirs, my_char);
+	g_items.push_back({ "Return to Main Menu", kMainMenu, -1, {}, "Main Menu" });
+	return true;
+}
+
+// v2.0 W6 step 3 (mode_secret.hpp; author 2026-12-06): the challenge question (Yes / No, the cursor on Yes), and after
+// the boss fight only Continue / Return to Main Menu (never a rematch). Also used with F1's end-of-match menu switched off
+// (the question still comes up - author): then No and the after-boss window offer Continue / Return to Main Menu.
+bool secret_items(ghost::Brain *b)
+{
+	if (modes::g_active != modes::kGhostBattle)
+		return false;
+	const int w = secret::window();
+	if (w == secret::kQuestion)
+	{
+		g_message = "You have been challenged by a Mysterious Opponent. Do you accept?";
+		g_items.push_back({ "Yes", kSecretYes, -1, {}, "Yes", "Accept the challenge." });
+		g_items.push_back({ "No", kSecretNo, -1, {}, "No", "Decline the challenge." });
+		return true;
+	}
+	if (w == secret::kAfterBoss) // W6 step 5 (author 2026-12-06): no menu - the result screen, then straight on to a random
+	{                             // Ghost: its one hidden row is pressed by the screen (mode_secret_result.hpp)
+		g_items.push_back({ "Continue", kContinue, -1, {}, "Continue", "Fight a random Ghost on a random stage." });
+		secret::result_start(secret::g_boss_won);
+		return true;
+	}
+	if (!b->cfg.gb_end_menu)
+	{
+		g_items.push_back({ "Continue", kContinue, -1, {}, "Continue", "Fight a random Ghost on a random stage." });
+		g_items.push_back({ "Return to Main Menu", kMainMenu, -1, {}, "Main Menu", "Quit Ghost Battle and return to the Main Menu." });
+		return true;
+	}
+	return false;
+}
+
 void open(ghost::Brain *b)
 {
 	g_items.clear();
-	const std::string cur = gb::g_cur_ch >= 0 ? char_name(b, gb::g_cur_ch) : "";
+	g_message.clear();
+	gb::addon_name_restore(); // v2.0 W5 5.10: the match is over - the ranked ghost gets its own name back (Rematch finds it by it)
+	if (modes::g_active == modes::kGhostBattle)
+		secret::settle(); // W6: the match's result first - the rows depend on it
+	if (tournament_items())
+	{
+		make_rows();
+		g_row = 0;
+		for (auto &x : g_sub)
+			x = 0;
+		g_sel = 0, g_chosen = -1, g_armed = false;
+		g_in_trig = 0, g_press_idx = -1;
+		g_open_t = GetTickCount64();
+		g_state = kOpen;
+		confirm(b); // straight back to the main menu
+		return;
+	}
+	if (survival_items(b) || team_items() || secret_items(b))
+	{
+		make_rows();
+		g_row = 0;
+		for (auto &x : g_sub)
+			x = 0;
+		g_sel = 0, g_chosen = -1, g_armed = false;
+		g_in_trig = 0, g_press_idx = -1;
+		g_open_t = GetTickCount64();
+		g_state = kOpen;
+		logf("gbm: end-of-match menu open (%s, %zu rows)", modes::kNames[modes::g_active], g_rows.size());
+		return;
+	}
+	const std::string cur = gb::g_cur_ch >= 0 ? menu_char_name(b, gb::g_cur_ch) : "";
 	g_items.push_back({ cur.empty() ? "Rematch" : "Rematch  -  " + cur, kRematch, -1, {}, "Same stage" });
 	g_items.push_back({ "Rematch on a new stage", kRematchStage, -1, {}, "New stage" });
 	// three different next opponents (ranked ghosts with a Ghost profile, never the current one)
@@ -666,7 +1123,7 @@ void open(ghost::Brain *b)
 	for (size_t i = 0; i < chars.size() && i < 3; ++i)
 	{
 		const auto &v = by_char[chars[i]];
-		g_items.push_back({ "Next Opponent:  " + char_name(b, chars[i]), kNext, chars[i], gb::ghost_name(v[gb::g_rng() % v.size()]), char_name(b, chars[i]) });
+		g_items.push_back({ "Next Opponent:  " + menu_char_name(b, chars[i]), kNext, chars[i], gb::ghost_name(v[gb::g_rng() % v.size()]), menu_char_name(b, chars[i]) });
 	}
 	g_items.push_back({ "Choose a specific Opponent and Stage", kSpecific, -1, {}, "Specific" });
 	g_items.push_back({ "Return to Character Select", kCharSelect, -1, {}, "Character Select" });
@@ -711,8 +1168,16 @@ void make_rows()
 bool try_open(ghost::Brain *b)
 {
 	std::lock_guard lk(g_open_mx);
-	if (g_state != kIdle || g_handled || !b->cfg.ghost_battle || !b->cfg.gb_end_menu)
+	if (g_state != kIdle || g_handled || !b->cfg.ghost_battle)
 		return false;
+	if (!b->cfg.gb_end_menu) // W6: the challenge question and the after-boss window come up even then (author)
+	{
+		if (modes::g_active != modes::kGhostBattle)
+			return false;
+		secret::settle();
+		if (secret::window() == secret::kNormal)
+			return false;
+	}
 	open(b);
 	return true;
 }
@@ -755,8 +1220,15 @@ void __fastcall build_hook(uintptr_t dlg)
 		try_open(b);
 		g_build_rows = g_state == kOpen ? int(g_rows.size()) : 0;
 	}
+	const int ext = !ours && g_ext_rows ? g_ext_rows(dlg) : 0;
+	if (ext > 0)
+		g_build_rows = ext;
 	g_build_orig(dlg);
 	g_build_rows = 0;
+	if (ext > 0 && g_ext_built)
+		g_ext_built(dlg);
+	if (!ours && ext <= 0 && g_ext_seen)
+		g_ext_seen(dlg);
 	if (!ours)
 		return;
 	uintptr_t w = 0;
@@ -777,6 +1249,14 @@ void press(std::vector<Step> script, int st)
 void confirm(ghost::Brain *b)
 {
 	const Item &it = g_items[g_sel];
+	if (it.action == kSecretNo) // W6: declined - the usual rows in the same window (rebuilt 300 ms later by native_tick)
+	{
+		secret::answer(false);
+		g_snd_ok = true;
+		open(b);
+		g_built = false, g_built_seq = -1, g_shown = -1;
+		return;
+	}
 	if (it.action == kSpecific)
 	{
 		logf("gbm: chose \"%s\" - opening Simple Select", it.label.c_str());
@@ -789,8 +1269,10 @@ void confirm(ghost::Brain *b)
 	gb::Choice c;
 	if (it.action == kRematch || it.action == kRematchStage)
 		c.ch = gb::g_cur_ch, c.name = gb::g_cur_name, c.stage = it.action == kRematch ? gb::g_last_stage : -1, c.rematch = true;
-	else if (it.action == kNext)
+	else if (it.action == kNext || it.action == kSurvivalNext)
 		c.ch = it.ch, c.name = it.name;
+	else if (it.action == kSecretYes) // W6 step 3: the boss fight - stand-in Jack-7 (11) on Mishima Building (8)
+		secret::answer(true), c.ch = 11, c.stage = 8, c.exact = true, c.boss = true;
 	{
 		std::lock_guard lk(gb::g_choice_mx);
 		gb::g_choice = c;
@@ -852,6 +1334,12 @@ bool tick()
 		{
 			logf("gbm: native menu closed by itself");
 			g_state = kIdle;
+			break;
+		}
+		if (secret::result_visible()) // W6 step 5: the boss result screen owns the input; the window waits under it
+		{
+			g_in_trig.exchange(0);
+			g_armed = false;
 			break;
 		}
 		{
@@ -932,7 +1420,7 @@ bool tick()
 	// it only comes up if the native window was not ours within 1.5 s
 	if (b->cfg.gb_native_menu && !g_built && GetTickCount64() - g_open_t < 1500)
 		return false;
-	return (g_state == kOpen || g_state == kPress) && !(b->cfg.gb_native_menu && g_built);
+	return (g_state == kOpen || g_state == kPress) && !(b->cfg.gb_native_menu && g_built) && !secret::result_visible();
 }
 
 void draw()
@@ -955,6 +1443,8 @@ void draw()
 	dl->AddRectFilled(wp, ImVec2(wp.x + ww, wp.y + 5 * s), red);
 	ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(gold), "GHOST BATTLE");
 	ImGui::TextDisabled("choose your next fight");
+	if (!g_message.empty()) // Survival's streak / W6's challenge question
+		ImGui::TextWrapped("%s", g_message.c_str());
 	ImGui::Dummy(ImVec2(420 * s, 10 * s));
 	const float line = ImGui::GetTextLineHeight() + 14 * s;
 	for (int i = 0; i < int(g_items.size()); ++i)
@@ -986,44 +1476,49 @@ void install_native()
 {
 	static const uint8_t pro[] = { 0x40, 0x53, 0x55, 0x57, 0x48, 0x81, 0xEC, 0xB0 };
 	auto *f = reinterpret_cast<void *>(t7::exe_base() + kDlgCursor);
-	if (std::memcmp(f, pro, sizeof pro) != 0 || MH_CreateHook(f, reinterpret_cast<void *>(&cursor_hook), reinterpret_cast<void **>(&g_cursor_orig)) != MH_OK ||
+	if (coex::cmp(f, pro, sizeof pro) != 0 || MH_CreateHook(f, reinterpret_cast<void *>(&cursor_hook), reinterpret_cast<void **>(&g_cursor_orig)) != MH_OK ||
 		MH_EnableHook(f) != MH_OK)
 		return logf("gbm: dialog cursor hook failed, native look off");
 	static const uint8_t dpro[] = { 0x48, 0x89, 0x5C, 0x24, 0x18, 0x57, 0x48, 0x81 };
 	auto *d = reinterpret_cast<void *>(t7::exe_base() + kDlgDecide);
-	if (std::memcmp(d, dpro, sizeof dpro) != 0 || MH_CreateHook(d, reinterpret_cast<void *>(&decide_hook), reinterpret_cast<void **>(&g_decide_orig)) != MH_OK ||
+	if (coex::cmp(d, dpro, sizeof dpro) != 0 || MH_CreateHook(d, reinterpret_cast<void *>(&decide_hook), reinterpret_cast<void **>(&g_decide_orig)) != MH_OK ||
 		MH_EnableHook(d) != MH_OK)
 		logf("gbm: dialog Decide hook failed");
 	static const uint8_t qpro[] = { 0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C };
 	auto *qf = reinterpret_cast<void *>(t7::exe_base() + kInvokeQueued);
-	if (std::memcmp(qf, qpro, sizeof qpro) != 0 || MH_CreateHook(qf, reinterpret_cast<void *>(&invq_hook), reinterpret_cast<void **>(&g_invq_orig)) != MH_OK ||
+	if (coex::cmp(qf, qpro, sizeof qpro) != 0 || MH_CreateHook(qf, reinterpret_cast<void *>(&invq_hook), reinterpret_cast<void **>(&g_invq_orig)) != MH_OK ||
 		MH_EnableHook(qf) != MH_OK)
 		logf("gbm: queued invoke hook failed (window box may stay 2 buttons tall)");
 	static const uint8_t bpro[] = { 0x4C, 0x8B, 0xDC, 0x55, 0x53, 0x56, 0x41, 0x55 };
 	auto *bf = reinterpret_cast<void *>(t7::exe_base() + 0x49D600);
-	if (std::memcmp(bf, bpro, sizeof bpro) != 0 || MH_CreateHook(bf, reinterpret_cast<void *>(&build_hook), reinterpret_cast<void **>(&g_build_orig)) != MH_OK ||
+	if (coex::cmp(bf, bpro, sizeof bpro) != 0 || MH_CreateHook(bf, reinterpret_cast<void *>(&build_hook), reinterpret_cast<void **>(&g_build_orig)) != MH_OK ||
 		MH_EnableHook(bf) != MH_OK)
 		logf("gbm: window build hook failed (rows go in 300 ms later)");
 	static const uint8_t spro[] = { 0x89, 0x91, 0x80, 0x00, 0x00, 0x00, 0xC3 };
 	auto *sc = reinterpret_cast<void *>(t7::exe_base() + kSceneRequest);
-	if (std::memcmp(sc, spro, sizeof spro) != 0 || MH_CreateHook(sc, reinterpret_cast<void *>(&scene_hook), reinterpret_cast<void **>(&g_scene_orig)) != MH_OK ||
+	if (coex::cmp(sc, spro, sizeof spro) != 0 || MH_CreateHook(sc, reinterpret_cast<void *>(&scene_hook), reinterpret_cast<void **>(&g_scene_orig)) != MH_OK ||
 		MH_EnableHook(sc) != MH_OK)
 		logf("gbm: scene request hook failed (Character Select falls back to the main menu)");
 	static const uint8_t rpro[] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18 };
 	auto *rf = reinterpret_cast<void *>(t7::exe_base() + 0x47C5F0);
-	if (std::memcmp(rf, rpro, sizeof rpro) != 0 || MH_CreateHook(rf, reinterpret_cast<void *>(&side_refresh_hook),
+	if (coex::cmp(rf, rpro, sizeof rpro) != 0 || MH_CreateHook(rf, reinterpret_cast<void *>(&side_refresh_hook),
 		reinterpret_cast<void **>(&g_side_refresh_orig)) != MH_OK || MH_EnableHook(rf) != MH_OK)
 		logf("gbm: Simple Select side hook failed (no Stage row)");
 	static const uint8_t cpro[] = { 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48, 0x89, 0x7C, 0x24, 0x20 };
 	auto *cf = reinterpret_cast<void *>(t7::exe_base() + 0x47C010);
-	if (std::memcmp(cf, cpro, sizeof cpro) != 0 || MH_CreateHook(cf, reinterpret_cast<void *>(&char_refresh_hook),
+	if (coex::cmp(cf, cpro, sizeof cpro) != 0 || MH_CreateHook(cf, reinterpret_cast<void *>(&char_refresh_hook),
 		reinterpret_cast<void **>(&g_char_refresh_orig)) != MH_OK || MH_EnableHook(cf) != MH_OK)
 		logf("gbm: Simple Select character hook failed (the CPU list has every character)");
+	static const uint8_t inpro[] = { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x50, 0x10, 0x55, 0x53, 0x41, 0x54, 0x48 };
+	auto *sf = reinterpret_cast<void *>(t7::exe_base() + kSsInput);
+	if (coex::cmp(sf, inpro, sizeof inpro) != 0 || MH_CreateHook(sf, reinterpret_cast<void *>(&ss_input_hook), reinterpret_cast<void **>(&g_ss_input_orig)) != MH_OK ||
+		MH_EnableHook(sf) != MH_OK)
+		logf("gbm: Simple Select input hook failed (the CPU row may wrap while a direction is held)");
 	// the dialog's menu input (keyboard + pads) and its per-frame update (2026-11-16, keyboard-only fix)
 	static const uint8_t ipro[] = { 0x40, 0x56, 0x48, 0x83, 0xEC, 0x20, 0x83, 0xB9, 0xE0, 0x00, 0x00, 0x00, 0x00 }; // push rsi; sub rsp,20h; cmp dword [rcx+0E0h],0
 	auto *ir = reinterpret_cast<void *>(t7::exe_base() + 0x49D480);
 	auto *it = reinterpret_cast<void *>(t7::exe_base() + 0x49D540);
-	if (std::memcmp(ir, ipro, sizeof ipro) == 0 && std::memcmp(it, ipro, sizeof ipro) == 0 &&
+	if (coex::cmp(ir, ipro, sizeof ipro) == 0 && coex::cmp(it, ipro, sizeof ipro) == 0 &&
 		MH_CreateHook(ir, reinterpret_cast<void *>(&in_rep_hook), reinterpret_cast<void **>(&g_in_rep_orig)) == MH_OK &&
 		MH_CreateHook(it, reinterpret_cast<void *>(&in_trig_hook), reinterpret_cast<void **>(&g_in_trig_orig)) == MH_OK &&
 		MH_EnableHook(ir) == MH_OK && MH_EnableHook(it) == MH_OK)
@@ -1032,7 +1527,7 @@ void install_native()
 		logf("gbm: dialog menu input hook failed (menu reads pads + arrow keys; keyboard may reach the game's own window)");
 	static const uint8_t upro[] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x60, 0x80, 0xB9, 0xEF, 0x00, 0x00, 0x00, 0x00 }; // push rbx; sub rsp,60h; cmp byte [rcx+0EFh],0
 	auto *uf = reinterpret_cast<void *>(t7::exe_base() + 0x49D120);
-	if (std::memcmp(uf, upro, sizeof upro) != 0 || MH_CreateHook(uf, reinterpret_cast<void *>(&dlg_update_hook),
+	if (coex::cmp(uf, upro, sizeof upro) != 0 || MH_CreateHook(uf, reinterpret_cast<void *>(&dlg_update_hook),
 		reinterpret_cast<void **>(&g_dlg_update_orig)) != MH_OK || MH_EnableHook(uf) != MH_OK)
 		logf("gbm: dialog update hook failed (without a pad the menu updates only on XInput polls)");
 	logf("gbm: dialog cursor hooked (native look)");
@@ -1044,25 +1539,88 @@ void install_native()
 // Left 4, Right 8, Confirm 0x1000. The hooks add harvest::inject_bits() - nothing unless a replay run is pressing.
 using MenuInFn = uint32_t *(__fastcall *)(uintptr_t, uint32_t *, int);
 MenuInFn g_menu_rep_orig = nullptr, g_menu_trig_orig = nullptr;
+// v2.0 W3 Team Battle select (team_select.hpp): sees / changes a read by its return address (exe-relative); trig = the
+// newly-pressed read (0x3ED5F0), else the held / repeat read (0x3ED510)
+void (*g_sel_filter)(uintptr_t ra, uint32_t *out, bool trig) = nullptr;
+// v2.0 Ghost Tournament (author 2026-11-29: X on the bracket / WINNER! screen opened the hidden main menu's Latest News):
+// the bits the game may still see while our screens are up (mode_tournament: directions + Confirm - the quit dialog
+// and the item notice need them); every other button reads "not pressed". ~0 = no limit. Before our own injections.
+uint32_t (*g_in_keep)() = nullptr;
+// v2.0 task 2 VS Ghost Opponent (vs_ghost.hpp): sees / changes a read with its controller slot (`player`), first of all
+void (*g_slot_filter)(uintptr_t ra, uintptr_t mgr, int player, uint32_t *out, bool trig) = nullptr;
+void in_keep(uintptr_t ra, uint32_t *out, bool trig)
+{
+	const uint32_t keep = g_in_keep ? g_in_keep() : ~0u;
+	if (!out || keep == ~0u || !(*out & ~keep))
+		return;
+#ifndef T7_PUBLIC
+	static std::set<std::pair<uintptr_t, uint32_t>> seen; // dev: which read saw which blocked bit (first time each)
+	if (seen.size() < 64 && seen.insert({ ra, *out & ~keep }).second)
+		logf("gbm: tourney blocked bits 0x%X (%s read, from exe+0x%llX)", *out & ~keep, trig ? "pressed" : "held",
+			(unsigned long long)ra);
+#endif
+	*out &= keep;
+}
 uint32_t *__fastcall menu_rep_hook(uintptr_t mgr, uint32_t *out, int player)
 {
 	uint32_t *r = g_menu_rep_orig(mgr, out, player);
+	if (g_slot_filter)
+		g_slot_filter(uintptr_t(_ReturnAddress()) - t7::exe_base(), mgr, player, out, false);
+	ss_note_dir(out); // 1.x fix 2026-12-05: the Stage row's direction (Simple Select)
+	in_keep(uintptr_t(_ReturnAddress()) - t7::exe_base(), out, false);
+	if (g_sel_filter)
+		g_sel_filter(uintptr_t(_ReturnAddress()) - t7::exe_base(), out, false);
+	// a direction pulse moves cursors that read the held / repeat bits (the pause menu - author's test 2026-11-23: an Up
+	// on the newly-pressed read alone never moved it, the Confirm then landed on Resume)
+	// ONE read only (author's test 2026-11-23: held for 60 ms it auto-repeated through the whole list)
+	static ULONGLONG used = 0;
+	if (out && g_pulse_t && GetTickCount64() - g_pulse_t < 60 && used != g_pulse_t && (g_pulse_bits & 0xF))
+		*out |= g_pulse_bits & 0xF, used = g_pulse_t;
 	if (harvest::g_inject && out)
 		*out |= harvest::inject_bits(false);
 	return r;
 }
 uint32_t *__fastcall menu_trig_hook(uintptr_t mgr, uint32_t *out, int player)
 {
+	if (g_frame_cb) // menus that read the pads through the input manager (Character Select: no XInput poll reached our
+		g_frame_from_im(), g_frame_cb(); // XInput hook there - author's test 2026-11-23)
 	uint32_t *r = g_menu_trig_orig(mgr, out, player);
+	if (g_slot_filter)
+		g_slot_filter(uintptr_t(_ReturnAddress()) - t7::exe_base(), mgr, player, out, true);
+	ss_note_dir(out);
+	in_keep(uintptr_t(_ReturnAddress()) - t7::exe_base(), out, true);
+	if (g_sel_filter)
+		g_sel_filter(uintptr_t(_ReturnAddress()) - t7::exe_base(), out, true);
 	if (harvest::g_inject && out)
 		*out |= harvest::inject_bits(true);
+	if (out && player == 0)
+		if (const uint32_t m = g_menu_inject.exchange(0))
+			*out |= m;
+	if (out && g_pulse_t && GetTickCount64() - g_pulse_t < 60)
+		*out |= g_pulse_bits & ~0xFu; // directions go through the held / repeat read only (menu_rep_hook)
+	if (out && g_confirm_pulse && GetTickCount64() - g_confirm_pulse < 60)
+	{
+		*out |= 0x1000;
+		static ULONGLONG logged = 0;
+		if (logged != g_confirm_pulse)
+			logged = g_confirm_pulse, logf("gbm: confirm pulse taken (player %d, from exe+0x%llX)", player,
+				(unsigned long long)(uintptr_t(_ReturnAddress()) - t7::exe_base()));
+	}
+	// v2.0 Survival: the hidden "Fight Money Obtained" notice is confirmed for the player (norewards_ui.hpp)
+	if (out && norew::g_bag_confirm_at && GetTickCount64() >= norew::g_bag_confirm_at)
+	{
+		if (GetTickCount64() > norew::g_bag_confirm_at + 3000)
+			norew::g_bag_confirm_at = 0;
+		else
+			*out |= 0x1000;
+	}
 	return r;
 }
 void install_menu_inject()
 {
 	static const uint8_t pro[] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48 };
 	auto *rp = reinterpret_cast<void *>(t7::exe_base() + 0x3ED510), *tg = reinterpret_cast<void *>(t7::exe_base() + 0x3ED5F0);
-	const bool ok = std::memcmp(rp, pro, sizeof pro) == 0 && std::memcmp(tg, pro, sizeof pro) == 0 &&
+	const bool ok = coex::cmp(rp, pro, sizeof pro) == 0 && coex::cmp(tg, pro, sizeof pro) == 0 &&
 		MH_CreateHook(rp, reinterpret_cast<void *>(&menu_rep_hook), reinterpret_cast<void **>(&g_menu_rep_orig)) == MH_OK &&
 		MH_CreateHook(tg, reinterpret_cast<void *>(&menu_trig_hook), reinterpret_cast<void **>(&g_menu_trig_orig)) == MH_OK &&
 		MH_EnableHook(rp) == MH_OK && MH_EnableHook(tg) == MH_OK;

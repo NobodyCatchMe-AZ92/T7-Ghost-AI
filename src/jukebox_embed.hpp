@@ -118,6 +118,7 @@ inline void install(HMODULE self, const std::wstring &ini)
 	{
 		g_active = true;
 		jb::embed_start();
+		jb::embed_host_tournament(true); // v2.0: the Jukebox lists "Ghost Tournament" (the bracket's music) in its stages
 	}
 }
 

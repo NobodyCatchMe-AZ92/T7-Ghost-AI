@@ -80,7 +80,7 @@ inline void time_begin_period(UINT ms)
 inline void message(const wchar_t *text)
 {
 	CloseHandle(CreateThread(nullptr, 0, [](void *t) -> DWORD {
-		MessageBoxW(nullptr, static_cast<const wchar_t *>(t), L"T7 Ghost AI",
+		MessageBoxW(nullptr, static_cast<const wchar_t *>(t), L"T7 Single Player Expansion",
 			MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
 		return 0;
 	}, const_cast<wchar_t *>(text), 0, nullptr));

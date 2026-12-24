@@ -17,6 +17,8 @@
 #include <random>
 #include <sstream>
 #include <tuple>
+#include <memory>
+#include "warmup_names.hpp" // the character / situation names of the animation files (shared with add-on support)
 namespace warmup
 {
 // (first test 2026-11-14 read 0x1000 too low: the snapshot tool assumed .data at 0x3436000, it is 0x3437000)
@@ -28,6 +30,9 @@ enum Sit { kRound1, kUp, kDown, kFinal, kSits };
 constexpr const wchar_t *kSitNames[kSits] = { L"Round1", L"Up", L"Down", L"Final" };
 
 std::atomic<bool> g_on{ true }; // on by default (author 2026-11-16)
+// another part of the mod can name the character whose warmups a fighter plays (v2.0 W7 Mokujin: the copied character's):
+// returns -1 = the fighter's own, -2 = not yet (that part changes the fighter this frame: wait), else a character id
+int (*g_char_for)(int idx) = nullptr;
 // Warmup Cinematic Angles (author 2026-11-15: a separate option from the animations): the Round 1 dolly (round_cam) and
 // the lifebar HUD fade-in that goes with it. [modifiers] warmup_camera.
 std::atomic<bool> g_cam_on{ true }; // on by default (author 2026-11-16)
@@ -37,7 +42,7 @@ bool cam_mode(int mode) { return mode == t7::kModePractice || mode == t7::kModeO
 // [modifiers] hide_markers=1 (was warmup_hide_markers, still read; author 2026-11-16): the round-start P1 / P2 / YOU / CPU markers are never drawn
 // (warmup_hud::marker_hook; independent of the checkboxes; every game mode, online too - only the local screen)
 std::atomic<bool> g_hide_markers{ false };
-// F1 > Testing Hotkeys (author 2026-11-16, off by default): [ui] warmup_test_keys = F5-F8 warmup test keys,
+// F1 > Debug Settings (author 2026-11-16, off by default): [ui] warmup_test_keys = F5-F8 warmup test keys,
 // pose_tools = F9-F12 pose preview / export AND the intro / win pose recording (pose_moves.txt)
 std::atomic<bool> g_test_keys{ false }, g_pose_tools{ false };
 // lifebar fade-in (tuning.txt "LifebarFade start=<frame> end=<frame>", frames of round 1's call phase at 60 fps;
@@ -69,19 +74,23 @@ std::atomic<uintptr_t> g_watch_write{ 0 };     // dev recon: an address whose wr
 std::atomic<uintptr_t> g_p1_mats{ 0 };         // dev recon: P1's bone matrix buffer (from the builder hook)
 bool g_loaded_ini = false;
 
-std::wstring char_file_name(int ch)
+std::wstring char_file_name(int ch) // the table is shared with add-on support: warmup_names.hpp
 {
-	static const std::map<int, const wchar_t *> names = { { 0, L"Paul" }, { 1, L"Law" }, { 2, L"King" }, { 3, L"Yoshimitsu" },
-		{ 4, L"Hwoarang" }, { 5, L"Xiaoyu" }, { 6, L"Jin" }, { 7, L"Bryan" }, { 8, L"Heihachi" }, { 9, L"Kazuya" }, { 10, L"Steve" },
-		{ 11, L"Jack7" }, { 12, L"Asuka" }, { 13, L"DevilJin" }, { 14, L"Feng" }, { 15, L"Lili" }, { 16, L"Dragunov" }, { 17, L"Leo" },
-		{ 18, L"Lars" }, { 19, L"Alisa" }, { 20, L"Claudio" }, { 21, L"Katarina" }, { 22, L"LuckyChloe" }, { 23, L"Shaheen" },
-		{ 24, L"Josie" }, { 25, L"Gigas" }, { 26, L"Kazumi" }, { 28, L"Nina" }, { 29, L"MasterRaven" }, { 30, L"Lee" }, { 31, L"Bob" },
-		{ 32, L"Akuma" }, { 33, L"Kuma" }, { 34, L"Panda" }, { 35, L"Eddy" }, { 36, L"Eliza" }, { 37, L"Miguel" }, { 43, L"Geese" },
-		{ 44, L"Noctis" }, { 45, L"Anna" }, { 46, L"Lei" }, { 47, L"Marduk" }, { 48, L"ArmorKing" }, { 49, L"Julia" }, { 50, L"Negan" },
-		{ 51, L"Zafina" }, { 52, L"Ganryu" }, { 53, L"Leroy" }, { 54, L"Fahkumram" }, { 55, L"Kunimitsu" }, { 56, L"Lidia" } };
-	auto it = names.find(ch);
-	return it == names.end() ? std::wstring() : it->second;
+	const wnames::Char *c = wnames::by_id(ch);
+	return c ? std::wstring(c->file, c->file + strlen(c->file)) : std::wstring();
 }
+constexpr bool same_text(const wchar_t *w, const char *n)
+{
+	for (;; ++w, ++n)
+	{
+		if (*w != wchar_t(*n))
+			return false;
+		if (!*n)
+			return true;
+	}
+}
+static_assert(kSits == wnames::kSits && same_text(kSitNames[kRound1], wnames::kSitFiles[0]) && same_text(kSitNames[kUp], wnames::kSitFiles[1]) &&
+	same_text(kSitNames[kDown], wnames::kSitFiles[2]) && same_text(kSitNames[kFinal], wnames::kSitFiles[3]), "warmup_names.hpp and enum Sit must agree");
 
 // animations, loaded on first use per (character, situation); kept for the session (the game points at them)
 // mota: our own little-endian MOTA holding the fingers (0 = <..>_HandL.bin, 1 = <..>_HandR.bin), when both exist
@@ -133,7 +142,9 @@ uint8_t *build_hand_mota(std::vector<char> (&h)[2], uint32_t frames)
 // one copy per (character, situation, the stance animation it hands over to): the blend eases into THAT stance, and
 // a character's idle can differ by side (author 2026-11-16: Claudio's Final snapped into his stance in VS as P2 after
 // first being blended toward his P1 idle - the blend was made once, for whichever stance played first)
-std::map<std::tuple<int, int, uintptr_t>, Anim> g_anims;
+// v2.0 W5 5.9: + which animation - "" = the mod's own (t7ghost\warmup), else an add-on animation's id
+// (addons::WarmupAnim::id, one per version of its files: a changed file is a new entry)
+std::map<std::tuple<int, int, uintptr_t, std::string>, Anim> g_anims;
 
 // per animation tuning (author, 2026-11-15: "Jin needs a longer blend; others case by case"): warmup\tuning.txt,
 // lines "<Character>[_<Round1|Up|Down|Final>] blend=<frames> cut=<frames>" ('#' comments). The animation's own line
@@ -443,22 +454,38 @@ void byteswap_c8(uint8_t *a)
 		sw32(v + i * 4);
 }
 
-const Anim *get_anim(int ch, int sit, uintptr_t stance_anim)
+// a whole 0xC8 animation: the game reads frames x bones x 12 bytes after the header and the bone list, so a file
+// shorter than its own header says is never handed over (v2.0 W5 5.9: files can come from an add-on now)
+bool whole_c8(const std::vector<char> &v)
 {
-	Anim &a = g_anims[{ ch, sit, stance_anim }];
+	if (v.size() < 8 || uint8_t(v[0]) != 0xC8)
+		return false;
+	const uint64_t bones = *reinterpret_cast<const uint16_t *>(v.data() + 2), len = *reinterpret_cast<const uint32_t *>(v.data() + 4);
+	return bones && len && uint64_t(v.size()) >= 8 + bones * 4 + len * bones * 12;
+}
+
+// v = an add-on's animation (v2.0 W5 5.9; its files and its folder's tuning), nullptr = the mod's own
+const Anim *get_anim(int ch, int sit, uintptr_t stance_anim, const addons::WarmupAnim *v = nullptr)
+{
+	Anim &a = g_anims[{ ch, sit, stance_anim, v ? v->id : std::string() }];
 	if (a.tried)
 		return a.le ? &a : nullptr;
 	a.tried = true;
 	const std::wstring name = char_file_name(ch);
 	if (name.empty())
 		return nullptr;
-	std::ifstream f(g_dir + L"warmup\\" + name + L"_" + kSitNames[sit] + L".bin", std::ios::binary);
+	const std::wstring own = g_dir + L"warmup\\" + name + L"_" + kSitNames[sit];
+	std::ifstream f(v ? v->body : own + L".bin", std::ios::binary);
 	if (!f)
-		return nullptr;
-	std::vector<char> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-	if (d.size() < 8 || uint8_t(d[0]) != 0xC8)
 	{
-		logf("warmup: %ls_%ls.bin is not a 0xC8 animation", name.c_str(), kSitNames[sit]);
+		if (v)
+			logf("warmup: the add-on animation %s of \"%s\" could not be opened", v->name.c_str(), v->pack.c_str());
+		return nullptr;
+	}
+	std::vector<char> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	if (!whole_c8(d) || (v && *reinterpret_cast<const uint16_t *>(d.data() + 2) != 23))
+	{
+		logf("warmup: %ls_%ls.bin%s%s is not a whole 0xC8 animation", name.c_str(), kSitNames[sit], v ? " of the add-on " : "", v ? v->pack.c_str() : "");
 		return nullptr;
 	}
 	// tuning first (the data is edited before the game's copies are made)
@@ -466,6 +493,13 @@ const Anim *get_anim(int ch, int sit, uintptr_t stance_anim)
 	// tuning.txt line still wins (cut=0 = the whole animation)
 	Tune t;
 	t.cut = name == L"Jin" ? 30 : 20;
+	if (v) // an add-on animation: the same defaults, then its own folder's tuning.txt (never the mod's lines)
+	{
+		t.blend = v->blend, t.cutstart = v->cutstart, t.pin = v->pin, t.travel = v->travel;
+		if (v->cut >= 0)
+			t.cut = v->cut;
+	}
+	else
 	for (const std::wstring &k : { name, name + L"_" + kSitNames[sit] }) // the animation's own line wins
 		if (auto it = g_tune.find(k); it != g_tune.end())
 		{
@@ -483,12 +517,14 @@ const Anim *get_anim(int ch, int sit, uintptr_t stance_anim)
 	std::vector<char> h[2];
 	for (int i = 0; i < 2; ++i)
 	{
-		std::ifstream hf(g_dir + L"warmup\\" + name + L"_" + kSitNames[sit] + (i ? L"_HandR.bin" : L"_HandL.bin"), std::ios::binary);
+		if (v && v->hand[i].empty())
+			continue;
+		std::ifstream hf(v ? v->hand[i] : own + (i ? L"_HandR.bin" : L"_HandL.bin"), std::ios::binary);
 		if (hf)
 			h[i].assign(std::istreambuf_iterator<char>(hf), std::istreambuf_iterator<char>());
 	}
 	auto hand_ok = [](const std::vector<char> &v) {
-		return v.size() > 8 + 19 * 4 && uint8_t(v[0]) == 0xC8 && *reinterpret_cast<const uint16_t *>(v.data() + 2) == 19;
+		return whole_c8(v) && *reinterpret_cast<const uint16_t *>(v.data() + 2) == 19;
 	};
 	const uint16_t bones = *reinterpret_cast<uint16_t *>(d.data() + 2);
 	uint32_t &len = *reinterpret_cast<uint32_t *>(d.data() + 4);
@@ -563,7 +599,8 @@ const Anim *get_anim(int ch, int sit, uintptr_t stance_anim)
 		a.blend = t.blend;
 	if (hand_ok(h[0]) && hand_ok(h[1]))
 		a.mota = build_hand_mota(h, a.frames);
-	logf("warmup: loaded %ls_%ls for stance %p (%u frames, cutstart %d, cut %d, blend %d, pin %s, travel %d%%, hands %s)", name.c_str(), kSitNames[sit], (void *)stance_anim, a.frames,
+	logf("warmup: loaded %ls_%ls%s%s%s for stance %p (%u frames, cutstart %d, cut %d, blend %d, pin %s, travel %d%%, hands %s)", name.c_str(), kSitNames[sit],
+		v ? " of the add-on \"" : "", v ? v->pack.c_str() : "", v ? "\"" : "", (void *)stance_anim, a.frames,
 		std::max(t.cutstart, 0), int(len - played), a.blend, t.pin > 0 ? "on" : "off", t.pin > 0 ? 0 : t.travel >= 0 ? t.travel : 100, a.mota ? "yes" : "no");
 	return a.le ? &a : nullptr;
 }
@@ -605,6 +642,8 @@ struct Player
 	uint32_t hand_frames = 0;
 	uint8_t hand_save[2][kHandPlayerSize] = {};    // the hand players as they were before the warmup
 	int ch = -1, sit = -1;                         // what play() started (for a restart)
+	bool own_only = false;                         // .. picked by a special skin's rule (no add-on animations)
+	std::shared_ptr<const addons::WarmupAnim> var; // v2.0 W5 5.9: the add-on animation play() picked; null = the mod's own
 	int pending = -1, pending_wait = 0, restarts = 0; // a warmup replaced by the game early on, to start again (see tick)
 };
 Player g_pl[2];
@@ -746,23 +785,53 @@ int motion_idx(uintptr_t motion)
 	return motion == base + kMotion[0] ? 0 : motion == base + kMotion[1] ? 1 : -1;
 }
 
+// v2.0 W6 6b step 4 (dev experiment): a later file may post-process a side's finished bone matrices (secret_boss.hpp)
+void (*g_mats_post)(int idx, uintptr_t mats) = nullptr;
+void (*g_mats_pre)(int idx, uintptr_t mats) = nullptr; // ... and give the game its own values back before it builds again
+bool g_pre_stage = false; // W6 M4f dev switch (secret_boss.hpp / F1)
+
+
+// W6 S4.3m (2026-12-09): the builder also runs on two SCRATCH buffers of the motion object (+0xC40 / +0x1A00): the
+// move-change correction (exe+0x76D6B0, inside the head-tracking stage 0x76CFE0; builder calls from 0x76DA14 /
+// 0x76DA23) builds the old and new move's poses there and fades every bone by their difference (0x768A20, weight
+// +0x13D4). The fighter's own buffer is the one the main build passes: motion +0x820 +0x28 (exe+0x76B630). Later files'
+// pose hooks (pre / post / probe) see only that build - written into the scratch buffers, their values turned into
+// the correction and rolled the boss's spine. g_main_mats = each fighter's own buffer (g_mats keeps the last build of
+// any kind, as before, for the warm-up ease).
+uintptr_t g_main_mats[2] = {};
 void __fastcall mat_hook(uintptr_t motion, uintptr_t mats, float *pose) // the bone matrix builder
 {
+	const int idx = motion_idx(motion);
+	uintptr_t own = 0;
+	const bool main_build = idx >= 0 && mats && t7::rd(motion + 0x848, own) && own == mats;
+	if (g_mats_pre && main_build)
+		g_mats_pre(idx, mats);
 	g_mat_orig(motion, mats, pose);
-	if (const int idx = motion_idx(motion); idx >= 0 && mats)
+	if (idx >= 0 && mats)
 	{
 		g_mats[idx] = mats;
+		if (main_build)
+			g_main_mats[idx] = mats;
 		if (idx == 0)
 			g_p1_mats = mats;
 		mat_ease(idx);
+		if (g_mats_post && main_build)
+			g_mats_post(idx, mats);
 	}
 }
 
 void __fastcall stage_hook(uintptr_t motion) // the later stage that applies the head tracking
 {
+	if (g_mats_pre && g_pre_stage) // W6 M4f: the head tracking must work on the game's own values too
+		if (const int idx = motion_idx(motion); idx >= 0 && g_main_mats[idx])
+			g_mats_pre(idx, g_main_mats[idx]);
 	g_stage_orig(motion);
 	if (const int idx = motion_idx(motion); idx >= 0)
+	{
 		mat_ease(idx);
+		if (g_mats_post && g_main_mats[idx]) // S4.3m: the fighter's own buffer, never the stage's scratch builds
+			g_mats_post(idx, g_main_mats[idx]);
+	}
 }
 
 void install_pose_hook()
@@ -773,14 +842,14 @@ void install_pose_hook()
 	tried = true;
 	auto *g = reinterpret_cast<void *>(t7::exe_base() + kPoseToMatrices);
 	static const uint8_t pro[] = { 0x4C, 0x8B, 0xDC, 0x55, 0x53, 0x41, 0x57 }; // mov r11, rsp; push rbp; push rbx; push r15
-	if (std::memcmp(g, pro, sizeof pro) != 0 || MH_CreateHook(g, reinterpret_cast<void *>(&mat_hook), reinterpret_cast<void **>(&g_mat_orig)) != MH_OK ||
+	if (coex::cmp(g, pro, sizeof pro) != 0 || MH_CreateHook(g, reinterpret_cast<void *>(&mat_hook), reinterpret_cast<void **>(&g_mat_orig)) != MH_OK ||
 		MH_EnableHook(g) != MH_OK)
 		logf("warmup: matrix hook failed (the head will snap at the hand-over)");
 	else
 		logf("warmup: matrix hook on exe+0x%llX", (unsigned long long)kPoseToMatrices);
 	auto *st = reinterpret_cast<void *>(t7::exe_base() + 0x76CFE0);
 	static const uint8_t pro3[] = { 0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20 };
-	if (std::memcmp(st, pro3, sizeof pro3) != 0 || MH_CreateHook(st, reinterpret_cast<void *>(&stage_hook), reinterpret_cast<void **>(&g_stage_orig)) != MH_OK ||
+	if (coex::cmp(st, pro3, sizeof pro3) != 0 || MH_CreateHook(st, reinterpret_cast<void *>(&stage_hook), reinterpret_cast<void **>(&g_stage_orig)) != MH_OK ||
 		MH_EnableHook(st) != MH_OK)
 		logf("warmup: stage hook failed");
 	else
@@ -830,12 +899,12 @@ void set_hide_markers(bool on) // F1 > HUD & Screen Modifiers > Hide P1/P2 Marke
 	WritePrivateProfileStringW(L"modifiers", L"hide_markers", on ? L"1" : L"0", (g_dir + L"t7ghost.ini").c_str());
 	WritePrivateProfileStringW(L"modifiers", L"warmup_hide_markers", nullptr, (g_dir + L"t7ghost.ini").c_str()); // the old key goes
 }
-void set_test_keys(bool on) // F1 > Testing Hotkeys
+void set_test_keys(bool on) // F1 > Debug Settings
 {
 	g_test_keys = on;
 	WritePrivateProfileStringW(L"ui", L"warmup_test_keys", on ? L"1" : L"0", (g_dir + L"t7ghost.ini").c_str());
 }
-void set_pose_tools(bool on) // F1 > Testing Hotkeys
+void set_pose_tools(bool on) // F1 > Debug Settings
 {
 	g_pose_tools = on;
 	WritePrivateProfileStringW(L"ui", L"pose_tools", on ? L"1" : L"0", (g_dir + L"t7ghost.ini").c_str());
@@ -846,13 +915,39 @@ void set_cam_on(bool on)
 	WritePrivateProfileStringW(L"modifiers", L"warmup_camera", on ? L"1" : L"0", (g_dir + L"t7ghost.ini").c_str());
 }
 
-// put fighter `p` into its warmup for `sit` (from its stance move `cur`); false when it has no animation
-bool play(uintptr_t p, int idx, int ch, int sit, uintptr_t cur, bool test)
+// put fighter `p` into its warmup for `sit` (from its stance move `cur`); false when it has no animation.
+// v2.0 W5 5.9 (the author's design 2026-12-05): which animation = one of the POOL for this character + situation,
+// each with the same chance - the mod's own (when there is one and no add-on animation is "the only one") and the
+// add-on animations that are enabled (addons::warmup_pool). Each fighter picks for itself. again = a restart of the
+// warmup the game replaced early on: the animation picked before plays, not a new pick.
+bool play(uintptr_t p, int idx, int ch, int sit, uintptr_t cur, bool test, bool again = false, bool own_only = false)
 {
 	Player &pl = g_pl[idx];
 	uintptr_t stance_anim = 0;
 	t7::rd(cur + 0x10, stance_anim);
-	const Anim *a = get_anim(ch, sit, stance_anim);
+	std::shared_ptr<const addons::WarmupAnim> var;
+	if (again)
+		var = pl.var;
+	else if (const addons::WarmupPool pool = own_only ? addons::WarmupPool{} : addons::warmup_pool(ch, sit); !pool.anims.empty())
+	{
+		const std::wstring name = char_file_name(ch);
+		const bool own = pool.standard && !name.empty() &&
+			GetFileAttributesW((g_dir + L"warmup\\" + name + L"_" + kSitNames[sit] + L".bin").c_str()) != INVALID_FILE_ATTRIBUTES;
+		static std::mt19937 rng{ static_cast<unsigned>(GetTickCount64()) };
+		const size_t n = pool.anims.size() + own, pick = std::uniform_int_distribution<size_t>(0, n - 1)(rng);
+		if (pick < pool.anims.size())
+			var = pool.anims[pick];
+		logf("warmup: P%d %ls_%ls - %s%s%s (a pool of %zu: %zu add-on animation(s)%s)", idx + 1, name.c_str(), kSitNames[sit],
+			var ? "the add-on animation of \"" : "the mod's own animation", var ? var->pack.c_str() : "", var ? "\"" : "", n, pool.anims.size(),
+			own ? " + the mod's own" : pool.standard ? "; the mod has none" : "; the mod's own is switched off for it");
+	}
+	const Anim *a = get_anim(ch, sit, stance_anim, var.get());
+	if (!a && var) // its file went missing or changed since the scan: the mod's own animation rather than none
+	{
+		logf("warmup: P%d the add-on animation could not be loaded - the mod's own animation instead", idx + 1);
+		var.reset();
+		a = get_anim(ch, sit, stance_anim);
+	}
 	if (!a)
 	{
 		if (test)
@@ -898,7 +993,7 @@ bool play(uintptr_t p, int idx, int ch, int sit, uintptr_t cur, bool test)
 		if (const uintptr_t a = wcstoull(buf, nullptr, 16))
 			g_watch_write = a;
 	}
-	pl.stance = cur, pl.frames = 0, pl.active = true, pl.test = test, pl.ch = ch, pl.sit = sit;
+	pl.stance = cur, pl.frames = 0, pl.active = true, pl.test = test, pl.ch = ch, pl.sit = sit, pl.var = var;
 	*reinterpret_cast<uintptr_t *>(p + kNextMove) = uintptr_t(pl.move);
 	*reinterpret_cast<int32_t *>(p + kMoveTimer) = 99999;
 	// hands (warmup_flags & 256, dev: off): saved now, driven from the next frame on (tick), once our move runs
@@ -1139,6 +1234,9 @@ constexpr float kDolly5[] = {
 };
 static_assert(sizeof kDolly5 == sizeof kDolly, "the curves must have the same length");
 
+// a special skin's own intro put the smoothed battle camera back (skins.hpp stop, 2026-12-25): the round's shot takes its held start from it again
+// if that came in its first frames (the intro ends in the fighters' update, which may come after the camera's on the phase's first frame)
+std::atomic<bool> g_cam_relock{ false };
 int g_roundcam_frame = -1; // frames into round 1's call phase (game thread; reset by tick() outside the phase)
 int g_rc_calls = 0;        // round-start camera calls in the current call phase (recon)
 
@@ -1272,7 +1370,10 @@ void shot_apply(uintptr_t self, int frame, int round, const char *fixed = nullpt
 	float st1[13] = {};
 	if (!t7::safe_copy(st1, t7::exe_base() + 0x34DE6F0, sizeof st1))
 		return;
-	if (frame == 0)
+	const bool relock = g_cam_relock.exchange(false) && frame > 0 && frame <= 2;
+	if (relock)
+		logf("camshot: frame %d - the battle camera was put back after a skin's intro: the shot's start taken again", frame);
+	if (frame == 0 || relock)
 		for (int c = 0; c < 3; ++c)
 			lock[c] = st1[4 + c], lock[3 + c] = st1[c] - st1[4 + c];
 	const float g = 1.0f + (float(g_cam_pct.load(std::memory_order_relaxed)) / 100.0f - 1.0f) * 0.75f, gh = 1.0f + (g - 1.0f) * 0.5f;
@@ -1406,7 +1507,7 @@ void round_cam(uintptr_t self)
 		float st1[13] = {};
 		if (t7::safe_copy(st1, t7::exe_base() + 0x34DE6F0, sizeof st1))
 		{
-			if (frame <= kLockFrame)
+			if (frame <= kLockFrame || (g_cam_relock.exchange(false) && frame <= 2))
 				for (int c = 0; c < 3; ++c)
 					lock[c] = st1[4 + c], lock[3 + c] = st1[c] - st1[4 + c];
 			float w = std::clamp(float(frame - (kDollyFrames - kHandFrames)) / kHandFrames, 0.0f, 1.0f);
@@ -1952,7 +2053,7 @@ void tick(uintptr_t p, int idx)
 			g_anims.clear(), load_ini(), logf("warmup: animations will be reloaded");
 		brain_seen = g_brain.load();
 	}
-	if (idx == 0) // F1 > Testing Hotkeys (both off by default)
+	if (idx == 0) // F1 > Debug Settings (both off by default)
 	{
 		if (g_test_keys)
 			poll_keys();
@@ -2049,12 +2150,12 @@ void tick(uintptr_t p, int idx)
 		{
 			const int sit = pl.pending;
 			pl.pending = -1, ++pl.restarts;
-			if (play(p, idx, pl.ch, sit, cur, false))
+			if (play(p, idx, pl.ch, sit, cur, false, true, pl.own_only))
 				logf("warmup: P%d restarted %ls after %d frames' wait", idx + 1, kSitNames[sit], pl.pending_wait);
 		}
 		return;
 	}
-	if (!g_on || mode != t7::kModePractice || phase != kPhaseCall || round < 1 || pl.done_round == round)
+	if (!g_on || mode != t7::kModePractice || phase != kPhaseCall || round < 1 || pl.done_round == round || boss::owns(idx)) // (W6: not the secret boss)
 	{
 		if (phase != kPhaseCall)
 			pl.done_round = -1;
@@ -2063,15 +2164,36 @@ void tick(uintptr_t p, int idx)
 	int32_t move_id = 0, ch = -1;
 	uintptr_t cur = 0;
 	t7::rd(p + kMoveId, move_id), t7::rd(p + 0xDC, ch), t7::rd(p + kCurMove, cur);
-	if (move_id != kStance || !cur)
+	// a copied side (dev hook): a new copy goes on as its idle = the stance move by its plain index (the game enters it as 32769 only
+	// when that idle runs out - Mokujin M1 retest 2026-12-22: the warmup started 1.4-1.8 s late), so its stance move counts as well
+	const int as = g_char_for ? g_char_for(idx) : -1;
+	bool in_stance = move_id == kStance;
+	if (!in_stance && as >= 0 && cur)
+	{
+		uint64_t G = 0, at = 0;
+		uint16_t idle = 0;
+		in_stance = t7::rd(p + 0x1520, G) && G && t7::rd(uintptr_t(G) + 0x150 + 16 * 12, at) && t7::rd(uintptr_t(G) + 0x98 + 2, idle) &&
+			cur == at + uint64_t(idle) * 0xB0;
+	}
+	if (!in_stance || !cur)
 		return; // round 1: the intros are still playing
+	if (g_char_for)
+	{
+		if (as == -2)
+			return; // a new copy goes on this frame (its stance, not the old one, is what the warmup must hand over to)
+		if (as >= 0 && as != ch)
+			logf("warmup: P%d plays character %d's warmups (it is char %d)", idx + 1, as, ch), ch = as;
+	}
 	pl.done_round = round;
 	pl.restarts = 0, pl.pending = -1;
 	const int w1 = t7::read_global(kWins1), w2 = t7::read_global(kWins2), n = rounds_to_win();
-	const int sit = situation(round, idx ? w2 : w1, idx ? w1 : w2, n);
-	logf("warmup: P%d char %d round %d score %d-%d FT%d -> %ls", idx + 1, ch, round, idx ? w2 : w1, idx ? w1 : w2, n,
-		sit >= 0 ? kSitNames[sit] : L"none");
-	if (sit >= 0 && !play(p, idx, ch, sit, cur, false))
+	const int usual = situation(round, idx ? w2 : w1, idx ? w1 : w2, n);
+	bool own_only = false;
+	const int sit = skapi::g_warmup ? skapi::g_warmup(p, round, usual, own_only) : usual; // v2.0 W7: a special skin's own rule (Bruce: round 1 = Josie's Up only)
+	logf("warmup: P%d char %d round %d score %d-%d FT%d -> %ls%s", idx + 1, ch, round, idx ? w2 : w1, idx ? w1 : w2, n,
+		sit >= 0 ? kSitNames[sit] : L"none", own_only ? " (the special skin's rule)" : "");
+	pl.own_only = own_only;
+	if (sit >= 0 && !play(p, idx, ch, sit, cur, false, false, own_only))
 		logf("warmup: P%d has no %ls animation - normal intro", idx + 1, kSitNames[sit]);
 }
 } // namespace warmup

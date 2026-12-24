@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -70,6 +71,15 @@ struct Map
 	bool load(const std::wstring &path)
 	{
 		std::ifstream in(path);
+		return load(in);
+	}
+	bool load_text(const std::string &text) // v2.0 task 4: a map generated from a stage's level files (stlay::to_walls_text)
+	{
+		std::istringstream in(text);
+		return load(in);
+	}
+	bool load(std::istream &in)
+	{
 		std::string line;
 		std::unordered_map<std::string, Phase *> ph;
 		auto level_of = [&](int st, const std::string &n) -> Level * {
@@ -123,7 +133,7 @@ struct Map
 		}
 		for (auto &[st, lv] : stages)
 			std::sort(lv.begin(), lv.end(), [](const Level &a, const Level &b) { return a.floor < b.floor; });
-		return !stages.empty();
+		return !stages.empty() || !infinite.empty();
 	}
 	// stage id -> its map, nullptr if none; *inf = wall-less stage
 	const std::vector<Level> *find(int stage, bool *inf) const
@@ -136,12 +146,23 @@ struct Map
 	}
 };
 
+// v2.0 task 4 (2026-12-24, author's design): where a stage's map comes from (stage_walls.hpp answers, game thread, cheap):
+//  kSurveyed = the surveyed walls.txt map of `id` (the stage itself, or a same-layout Custom Slot's base stage);
+//  kGenerated = `map` (read from the stage mod's level files), its stage `id`; kNone = no wall awareness (a layout that
+//  could not be read, or not known yet). `gen` changes whenever the answer for that stage changes.
+enum SourceKind : uint8_t { kSurveyed, kGenerated, kNone };
+struct Source { SourceKind kind = kSurveyed; int id = -1; std::shared_ptr<const Map> map; uint64_t gen = 0; };
+inline Source (*g_source)(int stage) = nullptr; // nullptr / unset: the surveyed map of the stage itself
+inline void (*g_on_break)(int stage, const char *level, const char *phase) = nullptr; // a wall break was seen (the log)
+
 // Live state for one round: which level each fighter is on, which wall breaks happened (the first
 // phase that contains every position seen beyond the intact outline), and walls vanishing (Devil's Pit
 // match point: someone seen far outside the biggest outline).
 struct Tracker
 {
 	int stage = -1;
+	uint64_t source_gen = 0;
+	std::shared_ptr<const Map> hold; // a generated map stays alive while it is used
 	const std::vector<Level> *levels = nullptr;
 	bool infinite = false, gone = false;
 	std::unordered_map<int, std::vector<std::pair<float, float>>> escapes; // level -> points outside phase 0
@@ -151,13 +172,22 @@ struct Tracker
 
 	void set_stage(const Map &m, int s)
 	{
-		if (s == stage)
+		Source src;
+		if (g_source)
+			src = g_source(s);
+		if (s == stage && src.gen == source_gen)
 			return;
-		stage = s;
-		levels = m.find(s, &infinite);
+		stage = s, source_gen = src.gen;
+		hold.reset(), levels = nullptr, infinite = false;
+		if (src.kind == kGenerated && src.map)
+			hold = src.map, levels = hold->find(src.id, &infinite);
+		else if (src.kind == kSurveyed)
+			levels = m.find(src.id >= 0 ? src.id : s, &infinite);
 		reset_round();
 	}
-	int level_for(float py) const
+	// the level at height py; with a position, of several areas of that floor at the same height (a generated map: Jungle
+	// Outpost's lower floor before its wall breaks) the one the position is inside of (the surveyed maps have none)
+	int level_for(float py, float x = NAN, float z = NAN) const
 	{
 		if (!levels || levels->empty())
 			return -1;
@@ -165,6 +195,17 @@ struct Tracker
 		for (int i = 0; i < int(levels->size()); ++i)
 			if ((*levels)[i].floor <= py + 1500)
 				best = i;
+		if (!std::isnan(x) && !std::isnan(z))
+		{
+			const float fl = (*levels)[best].floor;
+			float in = -1e9f;
+			int pick = best;
+			for (int i = 0; i < int(levels->size()); ++i)
+				if (const Phase *p = (*levels)[i].floor == fl ? current(i) : nullptr)
+					if (const float d = p->inside(x, z); d > in)
+						in = d, pick = i;
+			best = pick;
+		}
 		return best;
 	}
 	const Phase *current(int lv) const
@@ -181,7 +222,7 @@ struct Tracker
 	{
 		if (!levels || infinite || gone)
 			return;
-		const int lv = level_for(py);
+		const int lv = level_for(py, x, z);
 		const Level &L = (*levels)[lv];
 		if (L.phases.empty())
 			return;
@@ -200,6 +241,8 @@ struct Tracker
 			if (all)
 			{
 				phase[lv] = j;
+				if (g_on_break)
+					g_on_break(stage, L.name.c_str(), L.phases[j].name.c_str());
 				return;
 			}
 		}

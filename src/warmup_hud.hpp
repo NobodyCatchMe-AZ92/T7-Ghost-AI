@@ -84,7 +84,10 @@ void tick()
 			hud::Live &l = hud::g_live[i];
 			hud::DisplayInfo di;
 			g_state[i] = {};
-			if (l.base && hud::clip_info(l.wrapper, hud::kClips[i].path, di, 0))
+			// the movie must still be the one hud saw (2026-12-05: crash at Arcade's last boss - the HUD movies of the
+			// fight before were freed, the wrapper's memory held text, and the fade's first frame used it unchecked)
+			uintptr_t mw = 0;
+			if (l.base && t7::rd(l.wrapper + 0x50, mw) && mw == l.movie && mw && hud::clip_info(l.wrapper, hud::kClips[i].path, di, 0))
 				g_state[i] = { hud::di_d(di, 0x28), l.movie };
 		}
 		g_extra.clear();
@@ -150,7 +153,7 @@ void install()
 {
 	static const uint8_t pro[] = { 0x40, 0x55, 0x53, 0x48, 0x8D, 0x6C, 0x24, 0xD8, 0x48, 0x81, 0xEC, 0x28, 0x01, 0x00, 0x00 }; // push rbp; push rbx; lea rbp,[rsp-28h]; sub rsp,128h
 	auto *fn = reinterpret_cast<void *>(t7::exe_base() + 0x264870);
-	if (std::memcmp(fn, pro, sizeof pro) != 0 || MH_CreateHook(fn, reinterpret_cast<void *>(&marker_hook),
+	if (coex::cmp(fn, pro, sizeof pro) != 0 || MH_CreateHook(fn, reinterpret_cast<void *>(&marker_hook),
 		reinterpret_cast<void **>(&g_marker_orig)) != MH_OK || MH_EnableHook(fn) != MH_OK)
 		logf("warmup hud: P1/P2 marker hook failed (the markers do not fade)");
 	else

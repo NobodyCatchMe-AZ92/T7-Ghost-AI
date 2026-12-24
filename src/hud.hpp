@@ -95,6 +95,7 @@ void apply(int i)
 
 using ApplyFn = void(__fastcall *)(uintptr_t);
 ApplyFn g_apply_orig = nullptr;
+void (*g_gauge_cb)(uintptr_t wrapper) = nullptr; // a lifebar movie (SW_UI_HUD_Gauge) was set up (game thread)
 void __fastcall apply_hook(uintptr_t wrapper)
 {
 	g_apply_orig(wrapper); // the game's own Standard / Max first
@@ -107,6 +108,8 @@ void __fastcall apply_hook(uintptr_t wrapper)
 	const wchar_t *dot = std::wcsrchr(buf, L'.');
 	const wchar_t *short_name = dot ? dot + 1 : buf;
 	warmup_hud::seen(wrapper, mw, short_name);
+	if (g_gauge_cb && std::wcscmp(short_name, L"SW_UI_HUD_Gauge") == 0)
+		g_gauge_cb(wrapper); // W7: lifebars.hpp (the Tekken 6 lifebar's round dots)
 	for (int i = 0; i < int(std::size(kClips)); ++i)
 	{
 		if (std::wcscmp(short_name, kClips[i].movie) != 0)
@@ -208,8 +211,23 @@ uintptr_t __fastcall goto_hook(uintptr_t w, uintptr_t a, uintptr_t b, uintptr_t 
 	msg_seen(w);
 	return r;
 }
+// dev menu tracer (menutrace.hpp): this is the one hook on Invoke, so the tracer taps it here (2026-11-22: its own
+// Invoke hook had failed since this one was added, and with it the whole tracer)
+void (*g_invoke_tap)(uintptr_t w, uintptr_t method, uintptr_t args, uintptr_t argc) = nullptr;
+bool (*g_invoke_filter)(uintptr_t w, uintptr_t method, uintptr_t args, uintptr_t argc) = nullptr; // true = do not call
+void (*g_invoke_watch)(uintptr_t w) = nullptr; // every Invoke's movie wrapper (mode_tournament.hpp's movie list)
+// changes an Invoke's arguments before the call (v2.0 Ghost Tournament pause menu texts, tourney_pause.hpp)
+void (*g_invoke_edit)(uintptr_t w, uintptr_t method, uintptr_t args, uintptr_t argc) = nullptr;
 uintptr_t __fastcall invoke_hook(uintptr_t w, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e)
 {
+	if (g_invoke_edit)
+		g_invoke_edit(w, a, b, c);
+	if (g_invoke_tap)
+		g_invoke_tap(w, a, b, c);
+	if (g_invoke_watch)
+		g_invoke_watch(w);
+	if (g_invoke_filter && g_invoke_filter(w, a, b, c))
+		return 1; // skipped (v2.0 Survival: the reward popups)
 	const uintptr_t r = g_invoke_orig(w, a, b, c, d, e);
 	msg_seen(w);
 	return r;
@@ -255,7 +273,7 @@ void install()
 {
 	static const uint8_t pro[] = { 0x4C, 0x8B, 0xDC, 0x41, 0x56, 0x48, 0x81, 0xEC, 0x90, 0x04, 0x00, 0x00 };
 	auto *f = reinterpret_cast<void *>(t7::exe_base() + kApplyHudSetting);
-	if (std::memcmp(f, pro, sizeof pro) != 0 || MH_CreateHook(f, reinterpret_cast<void *>(&apply_hook), reinterpret_cast<void **>(&g_apply_orig)) != MH_OK ||
+	if (coex::cmp(f, pro, sizeof pro) != 0 || MH_CreateHook(f, reinterpret_cast<void *>(&apply_hook), reinterpret_cast<void **>(&g_apply_orig)) != MH_OK ||
 		MH_EnableHook(f) != MH_OK)
 		logf("hud: HUD setting hook failed (no lifebar HUD position / size)");
 	// round messages: the game's movie calls (see msg_seen)
@@ -269,7 +287,7 @@ void install()
 	for (const H &h : hs)
 	{
 		auto *fn = reinterpret_cast<void *>(t7::exe_base() + h.at);
-		if (std::memcmp(fn, h.pro, h.n) == 0 && MH_CreateHook(fn, h.hook, reinterpret_cast<void **>(h.orig)) == MH_OK && MH_EnableHook(fn) == MH_OK)
+		if (coex::cmp(fn, h.pro, h.n) == 0 && MH_CreateHook(fn, h.hook, reinterpret_cast<void **>(h.orig)) == MH_OK && MH_EnableHook(fn) == MH_OK)
 			++ok;
 		else
 			logf("hud: %s hook failed (round messages)", h.what);

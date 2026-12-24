@@ -12,7 +12,7 @@
 //    and Content/Sound/Battle/ in pakchunk0-WindowsNoEditor(_P).pak.
 // Cues: t7ghost/warmup/sounds.txt, "<animation> <frame> <event>" (animation = the warmup file's name, e.g. Eddy_Round1;
 // frame = the warmup's own frame count). They play whenever that warmup plays (offline, like the warmups). Placed with
-// F1 > Testing Hotkeys > Warmup sound timing keys: Insert / Shift+Insert = the selected sound at P1's / P2's current
+// F1 > Debug Settings > Warmup sound timing keys: Insert / Shift+Insert = the selected sound at P1's / P2's current
 // warmup frame, Delete / Shift+Delete = remove the last one placed on that warmup.
 #pragma once
 #include <sstream>
@@ -149,10 +149,151 @@ std::atomic<uint64_t> g_gm_go{ 0 };       // the splash's game object, the greet
 std::atomic<ULONGLONG> g_gm_at{ 0 };      // ...at this tick (the worker posts it; Wwise posts are thread-safe)
 constexpr ULONGLONG kGmDelay = 750;       // after the splash starts (author: 1 s, then 0.25 s sooner)
 std::atomic<uint64_t> g_battle_go{ 0 }; // the battle sound emitter (Wwise game object)
+std::atomic<ULONGLONG> g_mute_names_until{ 0 }; // v2.0 Team Battle select: its character name calls (syvo_name_*) muted until then
+std::atomic<uint64_t> g_last_go{ 0 };   // the game object of the last sound posted by name (any)
+// v2.0 W6 step 4 (mode_secret.hpp): set during the secret boss fight - round 1's announcer call "Round 1" becomes the
+// Revenge Match line (author 2026-12-06: the standard one - the Special line ran into "Fight!"); "Fight!" and the text stay
+std::atomic<bool> g_revenge{ false };
+// v2.0 W6 (author 2026-12-06): while the secret boss fight's result screen is up, nothing new is posted on the battle
+// emitter - the fighters' voices and move sounds (the win pose goes on behind the screen). Music, UI sounds, the chest
+// opening and the reward notice are other game objects and stay. A sound already playing runs out by itself.
+std::atomic<bool> g_quiet_battle{ false };
+std::atomic<uint32_t> g_quiet_dropped{ 0 };
+// author's test 2026-12-06: the battle emitter also carries the chest opening and the reward notice's OK - all were
+// dropped. Now only the first 4 s of the result screen are quiet (the win pose is over by then: its part ends first).
+std::atomic<ULONGLONG> g_quiet_since{ 0 };
+// v2.0 W6 Build 2b (author 2026-12-07): the announcer's "You Win" only with the player's own win pose after her lose
+// pose - while g_hold_youwin is on, Play_YouWin is not posted but remembered (its game object), post_held() plays it
+std::atomic<bool> g_hold_youwin{ false };
+std::atomic<uint64_t> g_held_youwin{ 0 };
+uint32_t post_held()
+{
+	const uint64_t go = g_held_youwin.exchange(0);
+	return go && g_post_orig ? g_post_orig(L"Play_YouWin", go, 0, nullptr, nullptr, 0, nullptr, 0) : 0;
+} // v2.0 W6 Build 2b (dev log): what the battle emitter plays during her lose pose
+// ... and what is ALREADY playing there is stopped (author 2026-12-06: the tail of the win pose's sounds under the
+// black): AK::SoundEngine::StopAll(game object) - the exe exports the Wwise API by name (exe+0x25CCAE0 in this build).
+// Returns false when the export or the emitter is not known.
+bool stop_battle_sounds()
+{
+	using StopAllFn = void(__cdecl *)(uint64_t);
+	static const StopAllFn stop = reinterpret_cast<StopAllFn>(GetProcAddress(GetModuleHandleW(nullptr), "?StopAll@SoundEngine@AK@@YAX_K@Z"));
+	const uint64_t go = g_battle_go.load();
+	if (!stop || !go)
+		return false;
+	stop(go);
+	return true;
+}
+std::atomic<uint32_t> g_perfect_calls{ 0 }; // v2.0 W6: the announcer's "Perfect" posts (a cross-check for mode_secret.hpp)
+#ifndef T7_PUBLIC
+// dev (2026-11-25, W3 Team Battle recon): the names posted while menutrace runs, for the trace (which call plays the
+// select screen's syvo_name_* callout). Only copied here - no logging inside the sound path (that crashed once, see
+// the top); mtrace::drain_sounds() writes them from the worker loop. A slot is ready when its seq equals its ticket + 1.
+std::atomic<bool> g_trace_names{ false }; // set by menutrace while it is on
+struct TraceName { std::atomic<uint32_t> seq{ 0 }; uint64_t go = 0; wchar_t n[72] = {}; };
+constexpr uint32_t kTraceSlots = 128;
+TraceName g_tn[kTraceSlots];
+std::atomic<uint32_t> g_tn_w{ 0 }; // next ticket (writers, any thread)
+void trace_name(const wchar_t *name, uint64_t go)
+{
+	const uint32_t t = g_tn_w.fetch_add(1, std::memory_order_relaxed);
+	TraceName &s = g_tn[t % kTraceSlots];
+	s.seq.store(0, std::memory_order_relaxed);
+	size_t i = 0;
+	for (; name && name[i] && i + 1 < std::size(s.n); ++i)
+		s.n[i] = name[i];
+	s.n[i] = 0, s.go = go;
+	s.seq.store(t + 1, std::memory_order_release);
+}
+#endif
+// a WAV of the machine's (its name in t7ghost\machine\) played by Windows (PlaySound: winmm loaded at run time, async,
+// one at a time) - outside the game's Wwise, so the Jukebox's master-volume mute does not silence it (v2.0 W6 boss
+// screen). 2026-12-23: from machine_media.pak or a loose file (machine_media.hpp), played from memory; each sound stays
+// loaded (Windows reads the buffer while it plays)
+bool play_machine(const wchar_t *name)
+{
+	using PlayFn = BOOL(WINAPI *)(LPCWSTR, HMODULE, DWORD);
+	static PlayFn play = reinterpret_cast<PlayFn>(GetProcAddress(LoadLibraryW(L"winmm.dll"), "PlaySoundW"));
+	static std::mutex mx;
+	static std::map<std::wstring, std::vector<uint8_t>> keep;
+	const std::vector<uint8_t> *b = nullptr;
+	{
+		std::lock_guard lk(mx);
+		auto it = keep.find(name);
+		if (it == keep.end())
+		{
+			std::vector<uint8_t> v;
+			if (!mmedia::read(name, v))
+				return false;
+			it = keep.emplace(name, std::move(v)).first;
+		}
+		b = &it->second;
+	}
+	return play && play(reinterpret_cast<LPCWSTR>(b->data()), nullptr, 0x0002 | 0x0001 | 0x0004); // NODEFAULT | ASYNC | MEMORY
+}
 uint32_t __fastcall post_name_hook(const wchar_t *name, uint64_t go, uint32_t flags, void *cb, void *cookie, uint32_t next, void *ext, uint32_t pid)
 {
+#ifndef T7_PUBLIC
+	if (g_trace_names.load(std::memory_order_relaxed))
+		trace_name(name, go);
+#endif
 	if (name && go && name[0] == L'R' && name[1] == L'E' && name[2] == L'S' && name[3] == L'_')
 		g_battle_go.store(go, std::memory_order_relaxed);
+	if (go)
+		g_last_go.store(go, std::memory_order_relaxed);
+	if (name && name[0] == L'P' && std::wcscmp(name, L"Play_Perfect") == 0)
+		g_perfect_calls.fetch_add(1, std::memory_order_relaxed);
+	if (name && go && g_revenge.load(std::memory_order_relaxed) && name[0] == L'P' && std::wcscmp(name, L"Play_Round1") == 0)
+	{
+		g_revenge = false;
+		// the author's own line (2026-12-06): t7ghost\machine\revenge.wav, played by Windows (PlaySound, winmm loaded
+		// at run time) in place of the game's call; without the file the game's own Revenge Match line
+		if (play_machine(L"revenge.wav"))
+		{
+			logf("secret: round 1 call -> the custom line");
+			return 0;
+		}
+		const uint32_t id = g_post_orig(L"Play_RevengeMatch", go, flags, cb, cookie, next, ext, pid);
+		logf("secret: round 1 call -> Revenge Match (no custom line; %s, playing id %u)", id ? "played" : "NOT played - the usual call", id);
+		if (id)
+			return id;
+	}
+	if (go && g_quiet_battle.load(std::memory_order_relaxed) && go == g_battle_go.load(std::memory_order_relaxed) &&
+		GetTickCount64() - g_quiet_since.load(std::memory_order_relaxed) < 4000)
+	{
+		g_quiet_dropped.fetch_add(1, std::memory_order_relaxed);
+#ifndef T7_PUBLIC
+		logf("secret: result screen - not played: %ls", name ? name : L"(by id)");
+#endif
+		return 0;
+	}
+	if (go && name && g_hold_youwin.load(std::memory_order_relaxed) && t7::read_global(0x34CD4F4) == 8 && // battle phase 8
+		go == g_battle_go.load(std::memory_order_relaxed))
+	{
+		// the player's win-pose voice (author 2026-12-07: "un_w02" for Leo, posted when the game starts their win pose -
+		// not by a property) - any character voice event while her lose pose is pending. Try-lock: never wait here.
+		std::string ev;
+		for (const wchar_t *c = name; *c && ev.size() < 80; ++c)
+			ev.push_back(char(*c));
+		std::unique_lock lk(g_mx, std::try_to_lock);
+		if (lk.owns_lock() && g_voice_set.count(ev))
+		{
+			logf("secret snd: the player's voice %s held back (her lose pose)", ev.c_str());
+			return 0;
+		}
+	}
+	if (go && name && g_hold_youwin.load(std::memory_order_relaxed) && std::wcscmp(name, L"Play_YouWin") == 0)
+	{
+		g_held_youwin = go;
+		logf("secret snd: the announcer's You Win held back (her lose pose)");
+		return 0;
+	}
+	if (name && name[0] == L's' && std::wcsncmp(name, L"syvo_name_", 10) == 0 && GetTickCount64() < g_mute_names_until.load(std::memory_order_relaxed))
+		return 0; // the Team Battle select: no name call (author 2026-11-25)
+	// a special skin's own voice (skins.hpp): its event in place of the base character's; a line it does not have plays the base's
+	if (wchar_t own[96]; name && go && skapi::g_voice_name && skapi::g_voice_name(name, own, std::size(own)))
+		if (const uint32_t id = g_post_orig(own, go, flags, cb, cookie, next, ext, pid))
+			return skapi::t_posted = id; // (Mokujin's line can be stopped by it: moku_voice.hpp)
 	// Jukebox Infinity built in: its part of this call (the standalone hooks this same function; one hook here)
 	const bool jbox = jbx::g_active;
 	const uint32_t ret = g_post_orig(name, go, jbox ? jb::embed_post_flags(name, flags) : flags, cb, cookie, next, ext, pid);
@@ -169,6 +310,22 @@ uint32_t __fastcall post_name_hook(const wchar_t *name, uint64_t go, uint32_t fl
 	}
 	return ret;
 }
+// a battle sound effect / announcer line by name outside a fight (v2.0 Ghost Tournament WINNER! screen: syvo_great):
+// first on the Wwise integration's 2D "dummy" game object (id 2 in UE4's AkAudio), else on the object the game used for
+// its last named sound. Returns the playing id (0 = not played).
+uint32_t post_anywhere(const wchar_t *ev)
+{
+	if (!g_post_orig)
+		return 0;
+	uint32_t id = g_post_orig(ev, 2, 0, nullptr, nullptr, 0, nullptr, 0);
+	const char *how = "dummy object";
+	if (!id)
+		if (const uint64_t go = g_last_go; go)
+			id = g_post_orig(ev, go, 0, nullptr, nullptr, 0, nullptr, 0), how = "last object";
+	logf("sound: %ls %s (%s, playing id %u)", ev, id ? "played" : "NOT played", how, id);
+	return id;
+}
+
 // worker (every 15 ms): the greeting, 0.75 s after the splash started; its result logged once
 void gm_tick()
 {
@@ -241,7 +398,7 @@ void save_cues() // under g_mx
 {
 	std::ofstream f(cues_path(), std::ios::trunc);
 	f << "# Warmup sounds: <warmup animation> <frame> <sound event>. The frame counts from the warmup's first frame.\n"
-	     "# Placed with F1 > Testing Hotkeys > Warmup sound timing keys (Insert / Delete); frames can be fine-tuned here.\n";
+	     "# Placed with F1 > Debug Settings > Warmup sound timing keys (Insert / Delete); frames can be fine-tuned here.\n";
 	for (const Cue &c : g_cues)
 		f << c.anim << ' ' << c.frame << ' ' << c.ev << '\n';
 }
@@ -255,7 +412,7 @@ std::string anim_name(int ch, int sit)
 	return std::string(w.begin(), w.end());
 }
 
-// ---------------------------------------------------------------- authoring keys (F1 > Testing Hotkeys)
+// ---------------------------------------------------------------- authoring keys (F1 > Debug Settings)
 bool g_keys = false;                 // [ui] warmup_sound_keys
 std::string g_armed;                 // the sound Insert places (panel; under g_mx)
 std::string g_msg;                   // the last placement, shown in the panel (under g_mx)
@@ -281,6 +438,24 @@ void keys_tick() // game thread (P1's tick)
 		const int side = shift ? 1 : 0;
 		const warmup::Player &pl = warmup::g_pl[side];
 		const std::string anim = pl.active ? anim_name(pl.ch, pl.sit) : std::string();
+		// v2.0 W5 5.9: an add-on animation is playing - the sound goes into / comes out of the ADD-ON's sounds.txt
+		// (addons.hpp does the file; our own sounds.txt is not touched)
+		if (pl.active && pl.var)
+		{
+			std::string armed, msg;
+			{
+				std::lock_guard lk(g_mx);
+				armed = g_armed;
+			}
+			if (k == 0 && armed.empty())
+				msg = "select a sound first";
+			else
+				addons::warmup_cue_edit(*pl.var, k == 0, pl.frames, armed, msg);
+			logf("warmup sounds: %s", msg.c_str());
+			std::lock_guard lk(g_mx);
+			g_msg = msg;
+			continue;
+		}
 		std::lock_guard lk(g_mx);
 		if (anim.empty())
 		{
@@ -358,6 +533,13 @@ void tick(uintptr_t p, int idx)
 	fired_frame[idx] = pl.frames;
 	const std::string anim = anim_name(pl.ch, pl.sit);
 	std::vector<std::string> due;
+	if (pl.var) // v2.0 W5 5.9: an add-on animation plays its own sounds (its folder's sounds.txt), never ours
+	{
+		for (const addons::WarmupCue &c : pl.var->cues)
+			if (c.frame == pl.frames)
+				due.push_back(c.ev);
+	}
+	else
 	{
 		std::lock_guard lk(g_mx);
 		for (const Cue &c : g_cues)
@@ -377,12 +559,12 @@ void install()
 	static const uint8_t cpro[] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x8B, 0x99, 0xDC, 0x00, 0x00, 0x00 };
 	const uintptr_t base = t7::exe_base();
 	auto *f = reinterpret_cast<void *>(base + 0x25C8380);
-	const bool calls = std::memcmp(reinterpret_cast<void *>(base + 0x2DC340), vpro, sizeof vpro) == 0 &&
-		std::memcmp(reinterpret_cast<void *>(base + 0x758650), cpro, sizeof cpro) == 0;
+	const bool calls = coex::cmp(reinterpret_cast<void *>(base + 0x2DC340), vpro, sizeof vpro) == 0 &&
+		coex::cmp(reinterpret_cast<void *>(base + 0x758650), cpro, sizeof cpro) == 0;
 	// another mod may hook this call too (the T7 Jukebox does: author's game, 2026-11-21 - it starts with a jmp): MinHook
 	// chains onto a leading jmp rel32
 	const bool chained = *reinterpret_cast<const uint8_t *>(f) == 0xE9;
-	const bool clean = std::memcmp(f, pro, sizeof pro) == 0; // read before our own hook goes in
+	const bool clean = coex::cmp(f, pro, sizeof pro) == 0; // read before our own hook goes in
 	uint8_t first[5];
 	std::memcpy(first, f, sizeof first);
 	const bool ok = calls && (clean || chained) &&

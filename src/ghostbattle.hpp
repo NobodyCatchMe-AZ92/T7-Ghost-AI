@@ -34,7 +34,7 @@ constexpr int kStages[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 35, 36
 
 using Fn4 = uintptr_t(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 Fn4 g_next_orig = nullptr, g_ghost_orig = nullptr;
-int g_last_opp = -1, g_last_stage = -1;
+int g_last_opp = -1, g_last_stage = -1; // g_last_stage: a game stage id or a Custom Slot id (W4 4.7)
 char g_status[160] = "";        // last fight set up (F1 panel)
 
 // the end-of-match menu's choice for the next fight (gbmenu.hpp sets it on the render thread before it
@@ -50,9 +50,16 @@ struct Choice
 	bool exact = false;   // "Choose a specific Opponent and Stage": exactly this fight (a regular one)
 	int costume = -1, own = 0; // exact: the opponent's costume slot (-1 = the Costumes option), own = custom slot 1-10
 	int my_ch = -1, my_costume = -1, my_own = 0; // exact: the player's character (Simple Select sets it) and costume
+	std::wstring show_name; // v2.0 Ghost Tournament: the opponent's in-match name (the Ghost Player's username)
+	int p1_ch = -1;         // v2.0 F-GVG: the human's side is this character too (a Ghost vs Ghost fight)
+	bool team_cos = false;  // v2.0 W3 Team Battle: costume / own / my_* are the costumes picked on the team select
+	bool boss = false;      // v2.0 W6: the secret boss fight (mode_secret.hpp): this character even without Ghost data, first to 2
 };
 std::mutex g_choice_mx;
 Choice g_choice, g_now;           // pending / in use during this 0x439340 call (game thread)
+// v2.0 Ghost Tournament: set when a tournament fight is SET UP (its opponent record chosen below) - a return to the menu
+// without a result after this is a quit from inside the fight (pause menu), not a back-out of Character Select
+std::atomic<bool> g_tourney_fight_set{ false };
 int g_cur_ch = -1;                // ranked ghost of the current fight (for Rematch)
 std::wstring g_cur_name;
 
@@ -65,6 +72,38 @@ std::wstring ghost_name(uintptr_t rec)
 		return {};
 	std::wstring s(size_t(n - 1), L'\0');
 	return t7::safe_copy(s.data(), p, s.size() * 2) ? s : std::wstring();
+}
+// v2.0 Ghost Tournament (author 2026-11-23: the opponent showed a Treasure CPU name, "Fighting CEO", instead of the
+// Ghost Player's username): the picked record's name is rewritten IN its own buffer (FString data +0x10, count +0x18,
+// capacity +0x1C - never our memory, which the game might free), cut to its capacity; renamed_restore() puts the
+// original back (the tournament result), only while the record still holds our text.
+struct Renamed { uintptr_t rec = 0, data = 0; int32_t num = 0; std::wstring orig, ours; };
+Renamed g_renamed;
+void renamed_restore()
+{
+	Renamed &r = g_renamed;
+	uintptr_t data = 0;
+	int32_t num = 0;
+	if (r.rec && t7::rd(r.rec + 0x10, data) && data == r.data && t7::rd(r.rec + 0x18, num) && num == int32_t(r.ours.size() + 1) && ghost_name(r.rec) == r.ours)
+	{
+		std::memcpy(reinterpret_cast<void *>(r.data), r.orig.c_str(), (r.orig.size() + 1) * 2);
+		*reinterpret_cast<int32_t *>(r.rec + 0x18) = r.num;
+		logf("gb: ranked ghost name back to the original");
+	}
+	r = {};
+}
+void rename_record(uintptr_t rec, const std::wstring &name)
+{
+	renamed_restore();
+	uintptr_t data = 0;
+	int32_t num = 0, max = 0;
+	if (!rec || name.empty() || !t7::rd(rec + 0x10, data) || !data || !t7::rd(rec + 0x18, num) || !t7::rd(rec + 0x1C, max) || max < 2 || num < 1)
+		return;
+	const std::wstring ours = name.substr(0, size_t(max - 1));
+	g_renamed = { rec, data, num, ghost_name(rec), ours };
+	std::memcpy(reinterpret_cast<void *>(data), ours.c_str(), (ours.size() + 1) * 2);
+	*reinterpret_cast<int32_t *>(rec + 0x18) = int32_t(ours.size() + 1);
+	logf("gb: ranked ghost renamed for the tournament (%zu of %zu characters fit)", ours.size(), name.size());
 }
 std::mt19937 g_rng{ std::random_device{}() };
 
@@ -277,6 +316,7 @@ unsigned custom_slots(int ch)
 // which of the player's customizations each fight-settings side wore last (character, slot 1-10; Simple Select pre-fill)
 struct OwnWorn { int ch = -1, slot = 0; };
 OwnWorn g_own_worn[2];
+unsigned g_wear_seq = 0, g_own_seq[2] = {}; // order of costume picks (skins.hpp: which of two equal saved outfits)
 bool wear_own_costume(uintptr_t cfg, int cs, uintptr_t cpu, int ch, int slot)
 {
 	uint8_t o[0x1AC] = {};
@@ -307,7 +347,7 @@ bool wear_own_costume(uintptr_t cfg, int cs, uintptr_t cpu, int ch, int slot)
 	set_costume(cfg, cs, cpu, kSlotOwnCustom);
 	std::memcpy(reinterpret_cast<void *>(cfg + kCfgCostume + cs * kCostumeStride + 0x1B4 + 4), o + 4, sizeof o - 4);
 	if (cs == 0 || cs == 1)
-		g_own_worn[cs] = { ch, slot };
+		g_own_worn[cs] = { ch, slot }, g_own_seq[cs] = ++g_wear_seq;
 	logf("gb: char %d wears the player's own custom costume (slot %d)", ch, slot);
 	return true;
 }
@@ -564,10 +604,84 @@ uintptr_t ghost_record(ghost::Brain *b)
 	return it->second[g_rng() % it->second.size()];
 }
 
+// v2.0 W5 5.10 (author 2026-12-05): a Text add-on's display name for the Ghost of a character ([ghosts] in its
+// text.txt; several = one at random per fight) - Ghost Battle, Survival, Team Battle; never the Ghost Tournament
+// (its Ghost Players have usernames). The same way the tournament shows a username: written into the ranked ghost
+// record's own name buffer (rename_record), so it is cut to the room that record has - a record of the character
+// with room for it is preferred (else the one with the most room). The record gets its own name back when the match
+// is over (gbmenu open) and before the next opponent is looked up (ghost_hook), so "Rematch" finds the same ghost
+// again by its own name - and keeps the display name it fought under.
+// A name that was cut all the same is completed where the game's screens set it as text (tourney_pause.hpp edit -
+// the way a tournament username is): g_addon_cut = what the record holds, g_addon_full = the whole name (UTF-8).
+bool g_renamed_addon = false; // the renamed record carries an add-on name (not a tournament username)
+int g_addon_name_ch = -1;     // the last fight that had one: character and name (a Rematch keeps the name)
+std::wstring g_addon_name;
+std::string g_addon_cut, g_addon_full; // game thread
+void addon_name_restore() // game thread
+{
+	if (g_renamed_addon)
+		renamed_restore(), g_renamed_addon = false;
+}
+// the record's OWN name when it was given an add-on name, else ""; rec may become another record of the character
+std::wstring addon_name(ghost::Brain *b, uintptr_t &rec, int ch, bool same)
+{
+	const std::vector<std::wstring> names = addons::ghost_names(ch);
+	if (names.empty())
+		return {};
+	const std::wstring show = g_now.rematch && ch == g_addon_name_ch && std::find(names.begin(), names.end(), g_addon_name) != names.end()
+		? g_addon_name : names[g_rng() % names.size()];
+	int32_t max = 0;
+	t7::rd(rec + 0x1C, max);
+	if (!same && max < int32_t(show.size() + 1)) // no room in this one: another ranked ghost of the character that has
+	{
+		auto by_char = ghosts_by_char(b);
+		std::vector<uintptr_t> fit;
+		uintptr_t most = 0;
+		int32_t most_room = max;
+		if (const auto it = by_char.find(ch); it != by_char.end())
+			for (uintptr_t r : it->second)
+			{
+				int32_t m = 0;
+				if (!t7::rd(r + 0x1C, m))
+					continue;
+				if (m >= int32_t(show.size() + 1))
+					fit.push_back(r);
+				if (m > most_room)
+					most = r, most_room = m;
+			}
+		if (!fit.empty())
+			rec = fit[g_rng() % fit.size()];
+		else if (most)
+			rec = most;
+		logf("gb: add-on Ghost name: %zu ranked ghost(s) of char %d have room for its %zu characters (the most room: %d)", fit.size(), ch, show.size(),
+			most_room - 1);
+	}
+	const std::wstring own = ghost_name(rec);
+	rename_record(rec, show);
+	if (g_renamed.rec != rec)
+		return {};
+	g_renamed_addon = true, g_addon_name_ch = ch, g_addon_name = show;
+	const auto utf8 = [](const std::wstring &w) {
+		char s[400] = {};
+		WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, s, sizeof s - 1, nullptr, nullptr);
+		return std::string(s);
+	};
+	const bool cut = g_renamed.ours.size() < show.size();
+	g_addon_full = utf8(show);
+	if (cut)
+		g_addon_cut = utf8(g_renamed.ours);
+	logf("gb: the Ghost of char %d fights as \"%s\" (a Text add-on's name%s)", ch, g_addon_full.c_str(),
+		cut ? (" - its record holds \"" + g_addon_cut + "\", completed where the game shows it as text").c_str() : "");
+	return own;
+}
+
 uintptr_t __fastcall ghost_hook(uintptr_t self, uintptr_t side, uintptr_t r8, uintptr_t rec)
 {
 	ghost::Brain *b = g_brain;
 	int32_t ch = -1;
+	bool kept = false; // the end-of-match menu's "same ghost again" was found
+	addon_name_restore(); // 5.10: every record under its own name while the next opponent is looked up
+	g_addon_cut.clear();
 	if (rec)
 		t7::rd(rec + 8, ch);
 	if (b && g_now.ch >= 0 && rec)
@@ -578,6 +692,21 @@ uintptr_t __fastcall ghost_hook(uintptr_t self, uintptr_t side, uintptr_t r8, ui
 		if (it != by_char.end())
 		{
 			uintptr_t pick = it->second[g_rng() % it->second.size()];
+			// Ghost Tournament: a record whose name buffer holds the whole username (author's test 2026-11-23:
+			// "Harada_TEKKEN" was cut to "Harada_TEKK" - the picked record had room for 11 characters)
+			if (!g_now.show_name.empty())
+			{
+				std::vector<uintptr_t> fit;
+				for (uintptr_t r : it->second)
+				{
+					int32_t max = 0;
+					if (t7::rd(r + 0x1C, max) && max >= int32_t(g_now.show_name.size() + 1))
+						fit.push_back(r);
+				}
+				if (!fit.empty())
+					pick = fit[g_rng() % fit.size()];
+				logf("gb: tournament name: %zu of %zu ranked ghosts of char %d have room for it", fit.size(), it->second.size(), g_now.ch);
+			}
 			bool same = false;
 			for (uintptr_t r : it->second)
 				if (!g_now.name.empty() && ghost_name(r) == g_now.name)
@@ -586,7 +715,7 @@ uintptr_t __fastcall ghost_hook(uintptr_t self, uintptr_t side, uintptr_t r8, ui
 					break;
 				}
 			logf("gb: ranked ghost char %d -> %d (end-of-match menu, %s ghost)", ch, g_now.ch, same ? "same" : "another");
-			rec = pick, ch = g_now.ch;
+			rec = pick, ch = g_now.ch, kept = same;
 		}
 	}
 	else if (b && b->cfg.ghost_battle && b->cfg.gb_ghost_opponents && rec && t7::read_global(t7::kBattleType) == t7::kBattleTreasure)
@@ -597,7 +726,13 @@ uintptr_t __fastcall ghost_hook(uintptr_t self, uintptr_t side, uintptr_t r8, ui
 			logf("gb: ranked ghost char %d -> %d", ch, nc);
 			rec = r, ch = nc;
 		}
-	g_cur_ch = ch, g_cur_name = rec ? ghost_name(rec) : std::wstring();
+	std::wstring own; // 5.10: the record's own name when it fights under a Text add-on's display name
+	if (rec && !g_now.show_name.empty())
+		rename_record(rec, g_now.show_name), g_tourney_fight_set = true;
+	else if (rec && b && b->cfg.ghost_battle && b->profiles.count(ch) && t7::read_global(t7::kBattleType) == t7::kBattleTreasure &&
+		modes::g_requested != modes::kTournament && modes::g_active != modes::kTournament)
+		own = addon_name(b, rec, ch, kept);
+	g_cur_ch = ch, g_cur_name = !own.empty() ? own : rec ? ghost_name(rec) : std::wstring();
 	return g_ghost_orig(self, side, r8, rec);
 }
 
@@ -899,11 +1034,37 @@ void costume_watch_tick(int ch)
 // opponent; and report type 0 for the opponent to the Blueprint (0x28DA90, the virtual behind the native).
 constexpr uintptr_t kSideCostume = 0x40B5D0, kCostumeHelper = 0x34D5C10, kSideCostumeType = 0x28DA90;
 Fn4 g_sidec_orig = nullptr;
+// v2.0 W7 Mokujin M2 (2026-12-22, src/moku_model.hpp): the side 0x40B5D0 is dressing (for the loader 0x40D900 it calls, its ONLY
+// caller 0x40B75D) and who may hand that loader another slot - Mokujin's side gets his set through a preset slot; the entry it
+// borrowed goes back as soon as the loader returns (the loader copies the names it reads, 0x3261B0)
+thread_local int t_dress_side = -1;
+int (*g_dress_slot)(int side, int ch, int slot) = nullptr; // the slot to load (slot = unchanged)
+void (*g_dress_done)() = nullptr;
+uintptr_t dress_side(uintptr_t self, uintptr_t task, uintptr_t side, uintptr_t r9)
+{
+	const int was = t_dress_side;
+	t_dress_side = int(side);
+	const uintptr_t r = g_sidec_orig(self, task, side, r9);
+	t_dress_side = was;
+	return r;
+}
+constexpr uintptr_t kCostumeLoad = 0x40D900;
+Fn4 g_dress_orig = nullptr;
+Fn4 g_load_inner = nullptr; // dev: the costume probe (logs, then calls g_dress_orig)
+uintptr_t __fastcall dress_load_hook(uintptr_t self, uintptr_t rdx, uintptr_t ch, uintptr_t slot)
+{
+	const int side = t_dress_side;
+	const uintptr_t s2 = g_dress_slot && side >= 0 && side <= 1 ? uintptr_t(uint32_t(g_dress_slot(side, int(ch), int(slot)))) : slot;
+	const uintptr_t r = g_load_inner ? g_load_inner(self, rdx, ch, s2) : g_dress_orig(self, rdx, ch, s2);
+	if (s2 != slot && g_dress_done)
+		g_dress_done();
+	return r;
+}
 std::atomic<int> g_preset_side{ -1 };   // the opponent's side when it wears a preset this fight, else -1
 std::atomic<bool> g_preset_done{ false };
 uintptr_t __fastcall sidec_hook(uintptr_t self, uintptr_t task, uintptr_t side, uintptr_t r9)
 {
-	const uintptr_t r = g_sidec_orig(self, task, side, r9);
+	const uintptr_t r = dress_side(self, task, side, r9);
 	const int ps = g_preset_side.load();
 	if (ps >= 0 && int(side) != ps && t7::read_global(t7::kBattleType) == t7::kBattleTreasure && !g_preset_done.exchange(true))
 	{
@@ -913,7 +1074,7 @@ uintptr_t __fastcall sidec_hook(uintptr_t self, uintptr_t task, uintptr_t side, 
 			Sleep(5);
 		logf("costume fix: our side %d dressed, busy %u after %llu ms -> dressing the opponent (side %d)", int(side), busy,
 			GetTickCount64() - t0, ps);
-		g_sidec_orig(self, task, uintptr_t(ps), r9);
+		dress_side(self, task, uintptr_t(ps), r9);
 		logf("costume fix: opponent dressed (%llu ms)", GetTickCount64() - t0);
 	}
 	return r;
@@ -937,13 +1098,52 @@ void install_preset_fix()
 	static const uint8_t ct_pro[] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10 };
 	const uintptr_t base = t7::exe_base();
 	auto *sc = reinterpret_cast<void *>(base + kSideCostume), *ct = reinterpret_cast<void *>(base + kSideCostumeType);
-	if (std::memcmp(sc, sc_pro, sizeof sc_pro) != 0 || MH_CreateHook(sc, reinterpret_cast<void *>(&sidec_hook),
+	if (coex::cmp(sc, sc_pro, sizeof sc_pro) != 0 || MH_CreateHook(sc, reinterpret_cast<void *>(&sidec_hook),
 		reinterpret_cast<void **>(&g_sidec_orig)) != MH_OK || MH_EnableHook(sc) != MH_OK)
 		logf("costume fix: side hook failed");
-	if (std::memcmp(ct, ct_pro, sizeof ct_pro) != 0 || MH_CreateHook(ct, reinterpret_cast<void *>(&ctype_hook),
+	if (coex::cmp(ct, ct_pro, sizeof ct_pro) != 0 || MH_CreateHook(ct, reinterpret_cast<void *>(&ctype_hook),
 		reinterpret_cast<void **>(&g_ctype_orig)) != MH_OK || MH_EnableHook(ct) != MH_OK)
 		logf("costume fix: type hook failed");
+	static const uint8_t ld_pro[] = { 0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54 };
+	auto *ld = reinterpret_cast<void *>(base + kCostumeLoad);
+	if (coex::cmp(ld, ld_pro, sizeof ld_pro) != 0 || MH_CreateHook(ld, reinterpret_cast<void *>(&dress_load_hook),
+		reinterpret_cast<void **>(&g_dress_orig)) != MH_OK || MH_EnableHook(ld) != MH_OK)
+		logf("costume fix: loader hook failed (Mokujin keeps Jin's look)");
 }
+// W4 4.7 (author 2026-12-05): the rotation = every stage of the game + every Custom Slot (csf::fight_slots: none online),
+// all with the same chance; never `a` or `b` again (the last stage / the one set up now). A Custom Slot is named by its
+// own stage id (12-22, 25-27 - no game stage has those); csf::fight_stage turns the pick into the id for the game.
+int random_stage(int a, int b)
+{
+	std::vector<int> pool(std::begin(kStages), std::end(kStages));
+	for (const csf::FightSlot &f : csf::fight_slots())
+		pool.push_back(f.id);
+	int s = pool[g_rng() % pool.size()];
+	for (int tries = 0; (s == a || s == b) && tries < 64; ++tries)
+		s = pool[g_rng() % pool.size()];
+	return s;
+}
+// our stage for the next fight into the settings + the player info; returns what was set (`pick` itself, or a random
+// game stage when it is a Custom Slot that is gone)
+int set_stage(uintptr_t cfg, uintptr_t info, int pick, const char *who)
+{
+	int id = csf::fight_stage(pick, who);
+	if (id < 0)
+	{
+		pick = kStages[g_rng() % std::size(kStages)];
+		id = csf::fight_stage(pick, who);
+	}
+	if (cfg)
+		fn<void(__fastcall *)(uintptr_t, int)>(kFnCfgSetStage)(cfg, id);
+	if (info)
+		fn<void(__fastcall *)(uintptr_t, int)>(kFnInfoSetStage)(info, id);
+	return pick;
+}
+} // namespace gb
+namespace secret { void on_fight_set(int rounds, bool boss); } // v2.0 W6: mode_secret.hpp (included after this file)
+namespace secret { int model_slot(); } // v2.0 W6 6b step 4 M3: secret_stage.hpp (her model: the boss side's costume slot)
+namespace gb
+{
 void apply(int type)
 {
 	ghost::Brain *b = g_brain;
@@ -963,6 +1163,14 @@ void apply(int type)
 	const bool any_opp = type == 0 || type == 1 || (type >= 4 && type <= 6); // opponent picked at random by the game
 	logf("gb: next fight type %d: you char %d (P%d) vs %d, stage %d, rounds %d | Game Options rounds %d", type,
 		mine, side + 1, opp, stage, rounds, opt);
+	if (g_now.p1_ch >= 0 && mine != g_now.p1_ch) // F-GVG: the human's side becomes the first Ghost's character
+	{
+		fn<void(__fastcall *)(uintptr_t, int, int)>(kFnCfgSetChar)(cfg, side, g_now.p1_ch);
+		fn<void(__fastcall *)(uintptr_t, int)>(kFnInfoSetChar)(me, g_now.p1_ch);
+		default_costume(cfg, side, me, b->cfg, g_now.p1_ch);
+		logf("gb: Ghost vs Ghost - P%d char %d -> %d", side + 1, mine, g_now.p1_ch);
+		mine = g_now.p1_ch;
+	}
 	const auto &c = b->cfg;
 	if (!c.ghost_battle)
 	{
@@ -970,7 +1178,14 @@ void apply(int type)
 		return;
 	}
 
-	if (opt >= 1 && opt <= 5)
+	// v2.0: the active mode (Ghost Battle / Survival) - a mode requested from the Offline sub-menu starts here
+	modes::on_next_fight();
+	if ((modes::g_active == modes::kSurvival || modes::g_active == modes::kTeam) && g_carry_permille >= 0) // Team Battle: the winner's side
+		g_carry_armed = true, logf("%s: next fight armed - P%d health %d.%d%% + 10%%", modes::g_active == modes::kTeam ? "team" : "survival",
+			g_carry_side.load() + 1, g_carry_permille / 10, g_carry_permille % 10);
+	if (const int mr = g_now.boss ? 2 : modes::rounds_to_win(); mr > 0) // W6: the secret boss fight is first to 2 (design doc)
+		fn<void(__fastcall *)(uintptr_t, int)>(kFnCfgSetRounds)(cfg, mr), rounds = mr; // Survival: 1 round, whatever the options
+	else if (opt >= 1 && opt <= 5)
 		fn<void(__fastcall *)(uintptr_t, int)>(kFnCfgSetRounds)(cfg, opt), rounds = opt;
 	// the Game Options time limit too (author 2026-11-16: 30 s in the options, Ghost Battle still ran 60 s - Treasure
 	// never applies it). Exactly as VS does (exe+0x3E693A): options +0xA1E4 (getter 0x2AFF40) -> cfg +0x9C, as is
@@ -983,22 +1198,14 @@ void apply(int type)
 			logf("gb: time limit %d -> %d (Game Options)", old_tl, tl);
 		}
 	}
+	// (W4 4.7: `stage` from here on = our pick, a game stage id or a Custom Slot id; without a pick of ours the game's own
+	// stage stays, with the route its random pick may have made)
 	if (g_now.stage >= 0)
-	{
-		fn<void(__fastcall *)(uintptr_t, int)>(kFnCfgSetStage)(cfg, g_now.stage);
-		fn<void(__fastcall *)(uintptr_t, int)>(kFnInfoSetStage)(me, g_now.stage);
-		stage = g_now.stage;
-	}
-	else if (c.gb_random_stage)
-	{
-		int s;
-		do
-			s = kStages[g_rng() % std::size(kStages)];
-		while (s == g_last_stage || s == stage);
-		fn<void(__fastcall *)(uintptr_t, int)>(kFnCfgSetStage)(cfg, s);
-		fn<void(__fastcall *)(uintptr_t, int)>(kFnInfoSetStage)(me, s);
-		stage = s;
-	}
+		stage = set_stage(cfg, me, g_now.stage, "Ghost Battle (chosen stage)");
+	else if (c.gb_random_stage || modes::g_active == modes::kTeam) // Team Battle: a random stage every fight (author 2026-11-25)
+		stage = set_stage(cfg, me, random_stage(g_last_stage, stage), "Ghost Battle (random stage)");
+	else
+		stage = csf::fight_code(stage); // the game's own stage: a routed one is its Custom Slot (a Rematch stays on it)
 	if (g_now.ch >= 0 && opp != g_now.ch)
 	{
 		// the chosen ghost could not be applied (record gone): at least the chosen character
@@ -1007,7 +1214,7 @@ void apply(int type)
 		opp = g_now.ch;
 		default_costume(cfg, cs, cpu, c, opp);
 	}
-	else if (any_opp && c.gb_ghost_opponents && !b->profiles.empty() && !b->profiles.count(opp))
+	else if (any_opp && !g_now.boss && c.gb_ghost_opponents && !b->profiles.empty() && !b->profiles.count(opp)) // (W6: the boss stays)
 	{
 		// no ranked ghost with a profile character (or a non-ghost fight): swap the character, default costume
 		std::vector<int> ids;
@@ -1022,14 +1229,14 @@ void apply(int type)
 	}
 	else
 		apply_costume(cfg, cs, cpu, c, opp, true); // the ranked ghost the game picked: its own outfit fits
-	if (g_now.exact && g_now.costume >= 0 && opp == g_now.ch)
+	if ((g_now.exact || g_now.team_cos) && g_now.costume >= 0 && opp == g_now.ch)
 	{
 		// the costume picked in Simple Select
 		if (!(g_now.own > 0 && wear_own_costume(cfg, cs, cpu, opp, g_now.own)))
 			set_costume(cfg, cs, cpu, g_now.own > 0 ? random_default(opp) : g_now.costume);
 		logf("gb: chosen costume for char %d: slot %d, custom slot %d", opp, g_now.costume, g_now.own);
 	}
-	if (g_now.exact && g_now.my_costume >= 0 && mine == g_now.my_ch)
+	if ((g_now.exact || g_now.team_cos) && g_now.my_costume >= 0 && mine == g_now.my_ch)
 	{
 		// the player's own costume picked in Simple Select: Simple Select itself sets the player's character but the
 		// fight still loads Default 1 (author's test) - our side gets it like the opponent (C++ dresses our side)
@@ -1037,6 +1244,12 @@ void apply(int type)
 			set_costume(cfg, side, me, g_now.my_own > 0 ? random_default(mine) : g_now.my_costume);
 		logf("gb: chosen costume for the player (char %d): slot %d, custom slot %d", mine, g_now.my_costume, g_now.my_own);
 	}
+	if (g_now.boss && opp == g_now.ch && modes::g_active == modes::kGhostBattle) // v2.0 W6 6b step 4 M3: her own model
+		if (const int s = secret::model_slot(); s >= 0)
+		{
+			set_costume(cfg, cs, cpu, s);
+			logf("gb: the machine side wears costume slot %d", s);
+		}
 	g_last_opp = opp, g_last_stage = stage;
 	{
 		// a preset on the opponent: the preset fix dresses them while this fight loads
@@ -1063,7 +1276,8 @@ void apply(int type)
 	{
 		const std::string &n = pn->second[g_rng() % pn->second.size()];
 		auto p = std::make_shared<ghost::Profile>();
-		if (ghost::load_profile(g_dir + L"profiles/" + std::wstring(n.begin(), n.end()) + L".t7p", *p) && p->char_id == opp)
+		const auto pf = b->profile_files.find(n); // W5 5.2: an add-on's profile lives in the add-on's folder
+		if (ghost::load_profile(pf != b->profile_files.end() ? pf->second : g_dir + L"profiles/" + std::wstring(n.begin(), n.end()) + L".t7p", *p) && p->char_id == opp)
 			solo = std::move(p);
 		logf("gb: random player for char %d: %s%s", opp, n.c_str(), solo ? "" : " (failed to load)");
 	}
@@ -1071,6 +1285,8 @@ void apply(int type)
 	snprintf(g_status, sizeof g_status, "next fight: %s, stage %d, first to %d", b->profile_label(opp).c_str(), stage, rounds);
 	logf("gb: Ghost Battle -> vs %d, stage %d, rounds %d", opp, stage, rounds);
 	g_mods_relatch = true; // Game Modifiers: the new settings apply to this next fight
+	if (modes::g_active == modes::kGhostBattle) // v2.0 W6: plain Ghost Battle only (not Survival / Tournament / Team Battle)
+		secret::on_fight_set(rounds, g_now.boss);
 }
 
 uintptr_t __fastcall next_hook(uintptr_t self, uintptr_t fight, uintptr_t r8, uintptr_t r9)
@@ -1082,6 +1298,14 @@ uintptr_t __fastcall next_hook(uintptr_t self, uintptr_t fight, uintptr_t r8, ui
 	{
 		std::lock_guard lk(g_choice_mx);
 		g_now = std::exchange(g_choice, Choice{});
+	}
+	// a Ghost Tournament opponent (show_name set) only for a tournament fight (author's test 2026-11-23: a match start that
+	// went to Arcade left its choice pending - the next plain Ghost Battle fought "FightingGM")
+	const bool tourney_run = modes::g_requested == modes::kTournament || (modes::g_requested < 0 && modes::g_active == modes::kTournament);
+	if (!g_now.show_name.empty() && !tourney_run)
+	{
+		logf("gb: a leftover Ghost Tournament opponent choice dropped (not a tournament fight)");
+		g_now = {};
 	}
 	if (!treasure || !b || !b->cfg.ghost_battle)
 		g_now = {};
@@ -1102,11 +1326,49 @@ uintptr_t __fastcall next_hook(uintptr_t self, uintptr_t fight, uintptr_t r8, ui
 	}
 	else
 #endif
-	if (treasure && type > 0 && b && b->cfg.ghost_battle && (!b->cfg.special_allowed(type) || !chosen_ok))
+	// v2.0 Ghost Tournament (W2 step 5): every match is a regular fight against the bracket's Ghost Player
+	if (treasure && type > 0 && b && b->cfg.ghost_battle && (modes::g_requested == modes::kTournament || modes::g_active == modes::kTournament))
+	{
+		logf("gb: tournament match: fight type %d -> regular fight", type);
+		*reinterpret_cast<int32_t *>(fight) = 0;
+	}
+	// v2.0 W3 Team Battle: every fight is a regular one between the two teams' current fighters
+	else if (treasure && type > 0 && b && b->cfg.ghost_battle && modes::team_run())
+	{
+		logf("gb: team battle fight: fight type %d -> regular fight", type);
+		*reinterpret_cast<int32_t *>(fight) = 0;
+	}
+	else if (treasure && type > 0 && b && b->cfg.ghost_battle && (!b->cfg.special_allowed(type) || !chosen_ok))
 	{
 		// a switched-off kind, or one that doesn't fit the end-of-match choice
 		logf("gb: special fight type %d -> regular fight", type);
 		*reinterpret_cast<int32_t *>(fight) = 0;
+	}
+	// v2.0 W3 Team Battle: the CPU team's fighter (a ranked ghost of that character when it has Ghost data, else the
+	// character itself - the game's own CPU fights it) and the player's team's fighter (the F-GVG character switch)
+	if (treasure && b && b->cfg.ghost_battle && modes::team_run())
+	{
+		modes::Team &t = modes::g_team;
+		g_now = {};
+		g_now.ch = t.current(1), g_now.p1_ch = t.current(0);
+		// each fighter in the costume picked on the team select (author 2026-11-29: the vanilla costume choice per member)
+		auto pick = [&](int team, int &cos, int &own) {
+			const size_t i = size_t(t.at[team]);
+			if (i < t.cos[team].size())
+				cos = t.cos[team][i], own = i < t.own[team].size() ? t.own[team][i] : 0;
+		};
+		pick(1, g_now.costume, g_now.own), pick(0, g_now.my_costume, g_now.my_own);
+		g_now.my_ch = g_now.p1_ch, g_now.team_cos = g_now.costume >= 0 || g_now.my_costume >= 0;
+		{ // the round dots of this fight (team_hud.hpp): by battle side - the player's side has knocked out at[1] CPU fighters
+			int32_t ps = 0;
+			if (const uintptr_t me = player_info(1))
+				t7::rd(me + kInfoSide, ps);
+			ps = ps ? 1 : 0;
+			t.elims[ps] = t.at[1], t.elims[ps ^ 1] = t.at[0];
+			t.team_of[ps] = 0, t.team_of[ps ^ 1] = 1;
+		}
+		logf("team: fight %d - you #%d (char %d) vs cpu #%d (char %d%s)", t.fights + 1, t.at[0] + 1, g_now.p1_ch, t.at[1] + 1, g_now.ch,
+			b->profiles.count(g_now.ch) ? ", Ghost" : ", no Ghost data - game CPU");
 	}
 	// a boss / Heist surprise before the picked ghost: the game brings its own opponent; keep the pick for the
 	// rematch options ("Rematch on a new stage" then fights the picked ghost)
@@ -1118,8 +1380,17 @@ uintptr_t __fastcall next_hook(uintptr_t self, uintptr_t fight, uintptr_t r8, ui
 		logf("gb: special fight type %d before the picked opponent (char %d)", type, g_now.ch);
 		picked = std::exchange(g_now, Choice{});
 	}
+	// W4 4.7: a special fight that brings its own stage (no random pick in this call) is not the Custom Slot a route is for
+	int32_t st0 = -1, st1 = -1;
+	const unsigned picks0 = csf::random_picks();
+	if (const uintptr_t cfg0 = battle_cfg())
+		t7::rd(cfg0 + kCfgStage, st0);
 	const uintptr_t r = g_next_orig(self, fight, r8, r9);
 	t7::rd(fight, type);
+	if (const uintptr_t cfg1 = battle_cfg())
+		t7::rd(cfg1 + kCfgStage, st1);
+	if (treasure)
+		csf::treasure_fixed_stage((type == 1 || type == 2 || type == 7) && st1 != st0 && csf::random_picks() == picks0);
 	if (treasure)
 		apply(type);
 	if (picked.ch >= 0)
@@ -1132,8 +1403,7 @@ uintptr_t __fastcall next_hook(uintptr_t self, uintptr_t fight, uintptr_t r8, ui
 // Preset costume probe (dev, 2026-10-24): the per-side costume loader 0x40D900(this, rdx, char, slot)
 // serves slots 0-3 (1P-4P) and 7+ (presets: slot-7 indexes the character's preset table, 0x3261B0, and
 // loads that preset by name); slot 6 = items from the settings block, 4/5 elsewhere. Logs every call.
-constexpr uintptr_t kCostumeLoad = 0x40D900;
-Fn4 g_cload_orig = nullptr;
+Fn4 g_cload_orig = nullptr; // = g_dress_orig (one hook on 0x40D900: dress_load_hook, which calls this probe first)
 uintptr_t __fastcall cload_hook(uintptr_t self, uintptr_t rdx, uintptr_t ch, uintptr_t slot)
 {
 	if (!g_probe_log)
@@ -1313,30 +1583,29 @@ void install_costume_probe()
 	{
 		static const uint8_t ss_pro[] = { 0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x30 };
 		auto *ss = reinterpret_cast<void *>(t7::exe_base() + 0x3F25B0);
-		if (std::memcmp(ss, ss_pro, sizeof ss_pro) != 0 || MH_CreateHook(ss, reinterpret_cast<void *>(&ss_create_hook),
+		if (coex::cmp(ss, ss_pro, sizeof ss_pro) != 0 || MH_CreateHook(ss, reinterpret_cast<void *>(&ss_create_hook),
 			reinterpret_cast<void **>(&g_ss_create_orig)) != MH_OK || MH_EnableHook(ss) != MH_OK)
 			logf("simple select probe: hook failed");
 	}
 	{
 		static const uint8_t sc_pro[] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10 };
 		auto *sc = reinterpret_cast<void *>(t7::exe_base() + 0x3D8A60);
-		if (std::memcmp(sc, sc_pro, sizeof sc_pro) != 0 || MH_CreateHook(sc, reinterpret_cast<void *>(&savecopy_hook),
+		if (coex::cmp(sc, sc_pro, sizeof sc_pro) != 0 || MH_CreateHook(sc, reinterpret_cast<void *>(&savecopy_hook),
 			reinterpret_cast<void **>(&g_savecopy_orig)) != MH_OK || MH_EnableHook(sc) != MH_OK)
 			logf("costume probe: save load hook failed");
 	}
-	static const uint8_t pro[] = { 0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54 };
 	static const uint8_t sl_pro[] = { 0x40, 0x55, 0x56, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56 };
 	static const uint8_t tn_pro[] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10 };
 	const uintptr_t base = t7::exe_base();
-	auto *f = reinterpret_cast<void *>(base + kCostumeLoad), *sl = reinterpret_cast<void *>(base + kStaticLoad),
-		*tn = reinterpret_cast<void *>(base + kTreasureSetName);
-	if (std::memcmp(f, pro, sizeof pro) != 0 || MH_CreateHook(f, reinterpret_cast<void *>(&cload_hook),
-		reinterpret_cast<void **>(&g_cload_orig)) != MH_OK || MH_EnableHook(f) != MH_OK)
+	auto *sl = reinterpret_cast<void *>(base + kStaticLoad), *tn = reinterpret_cast<void *>(base + kTreasureSetName);
+	if (g_dress_orig)
+		g_cload_orig = g_dress_orig, g_load_inner = &cload_hook;
+	else
 		logf("costume probe: hook failed");
-	if (std::memcmp(sl, sl_pro, sizeof sl_pro) != 0 || MH_CreateHook(sl, reinterpret_cast<void *>(&sload_hook),
+	if (coex::cmp(sl, sl_pro, sizeof sl_pro) != 0 || MH_CreateHook(sl, reinterpret_cast<void *>(&sload_hook),
 		reinterpret_cast<void **>(&g_sload_orig)) != MH_OK || MH_EnableHook(sl) != MH_OK)
 		logf("costume probe: StaticLoadObject hook failed");
-	if (std::memcmp(tn, tn_pro, sizeof tn_pro) != 0 || MH_CreateHook(tn, reinterpret_cast<void *>(&tsname_hook),
+	if (coex::cmp(tn, tn_pro, sizeof tn_pro) != 0 || MH_CreateHook(tn, reinterpret_cast<void *>(&tsname_hook),
 		reinterpret_cast<void **>(&g_tsname_orig)) != MH_OK || MH_EnableHook(tn) != MH_OK)
 		logf("costume probe: TreasureB name hook failed");
 	install_natives(std::make_integer_sequence<int, kNNatives>{});
@@ -1357,7 +1626,7 @@ ChestFn g_chest_orig[3] = {};
 bool hide_chests()
 {
 	ghost::Brain *b = g_brain;
-	return b && b->cfg.ghost_battle && b->cfg.gb_hide_chests && t7::read_global(t7::kBattleType) == t7::kBattleTreasure;
+	return b && b->cfg.ghost_battle && (b->cfg.gb_hide_chests || norew::active()) && t7::read_global(t7::kBattleType) == t7::kBattleTreasure;
 }
 
 template <int I> bool __fastcall chest_hook(uintptr_t self, uintptr_t data, uintptr_t r8)
@@ -1380,14 +1649,26 @@ using WaitFramesFn = void(__fastcall *)(uintptr_t, int);
 WaitFramesFn g_waitf_orig = nullptr;
 using ChestSoundsFn = void(__fastcall *)(uintptr_t, uintptr_t);
 ChestSoundsFn g_chest_sounds_orig = nullptr;
+// v2.0 W2 (2026-11-23): set while the mod plays the chest movie itself (Ghost Tournament end); those chests always play in
+// full (the author's test: the forced skip below cut them to 1 frame, no sound)
+std::atomic<bool> g_own_chests{ false };
 bool skip_chest_anim()
 {
+	if (g_own_chests)
+		return false;
 	ghost::Brain *b = g_brain;
-	return b && b->cfg.ghost_battle && b->cfg.gb_skip_chest_anim && t7::read_global(t7::kBattleType) == t7::kBattleTreasure;
+	// forced on in Survival (author 2026-11-22: no rewards there, so no chest opening either)
+	return b && b->cfg.ghost_battle && (b->cfg.gb_skip_chest_anim || norew::active()) && t7::read_global(t7::kBattleType) == t7::kBattleTreasure;
 }
+// v2.0 W7 (2026-12-13): the round messages' task waits here every frame (gamemsg.hpp reloads its movie from inside)
+constexpr uintptr_t kMsgLoopWait = 0x4B8AB0;
+std::atomic<void (*)(uintptr_t)> g_loop_wait_cb{ nullptr };
 void __fastcall waitf_hook(uintptr_t task, int frames)
 {
 	const uintptr_t ret = uintptr_t(_ReturnAddress()) - t7::exe_base();
+	if (ret == kMsgLoopWait)
+		if (auto cb = g_loop_wait_cb.load(std::memory_order_relaxed))
+			cb(task);
 	if ((ret == kChestWaitOpen || ret == kChestWaitClose) && frames > 1 && skip_chest_anim())
 	{
 		logf("gb: chest opening skipped (%s, %d frames -> 1)", ret == kChestWaitOpen ? "opening" : "closing", frames);
@@ -1411,9 +1692,9 @@ void install_chest_skip()
 	auto *w = reinterpret_cast<void *>(base + kWaitFrames), *snd = reinterpret_cast<void *>(base + kChestSounds);
 	const bool sites = std::memcmp(reinterpret_cast<void *>(base + kChestWaitOpen - 5), c1, 1) == 0 &&
 		std::memcmp(reinterpret_cast<void *>(base + kChestWaitClose - 5), c2, 1) == 0;
-	const bool ok1 = sites && std::memcmp(w, wpro, sizeof wpro) == 0 &&
+	const bool ok1 = sites && coex::cmp(w, wpro, sizeof wpro) == 0 &&
 		MH_CreateHook(w, reinterpret_cast<void *>(&waitf_hook), reinterpret_cast<void **>(&g_waitf_orig)) == MH_OK && MH_EnableHook(w) == MH_OK;
-	const bool ok2 = ok1 && std::memcmp(snd, spro, sizeof spro) == 0 &&
+	const bool ok2 = ok1 && coex::cmp(snd, spro, sizeof spro) == 0 &&
 		MH_CreateHook(snd, reinterpret_cast<void *>(&chest_sounds_hook), reinterpret_cast<void **>(&g_chest_sounds_orig)) == MH_OK && MH_EnableHook(snd) == MH_OK;
 	logf("gb: skip treasure chest opening %s / sounds %s", ok1 ? "hooked" : "OFF (unexpected code)", ok2 ? "hooked" : "OFF");
 }
@@ -1427,7 +1708,7 @@ void install_chests()
 	for (int i = 0; i < 3; ++i)
 	{
 		auto *f = reinterpret_cast<void *>(base + kChestFns[i]);
-		if (std::memcmp(f, pro[i], sizeof pro[i]) != 0 || MH_CreateHook(f, hooks[i], reinterpret_cast<void **>(&g_chest_orig[i])) != MH_OK ||
+		if (coex::cmp(f, pro[i], sizeof pro[i]) != 0 || MH_CreateHook(f, hooks[i], reinterpret_cast<void **>(&g_chest_orig[i])) != MH_OK ||
 			MH_EnableHook(f) != MH_OK)
 			return logf("gb: HUD chest code mismatch / hook failed (%d), chests stay", i);
 	}
@@ -1438,6 +1719,9 @@ void install_chests()
 // value}, ...). Logged for two power crush moves (dev costume_watch_char=700): only they run 0x81BD (the armor,
 // 0x01640000 = on / 100% damage; its flag write is patched out, main.cpp pc_patch), 0x8003 and 0x8046 = 0x47 -
 // skipping 0x8046 0x47 removed the smoke (author's test). Skipped only in offline battles with the modifier on.
+} // namespace gb
+namespace boss { bool mute_scene_voice(uintptr_t f); } // secret_boss.hpp (v2.0 W6 Build 2b): the player's win-pose voice held back
+namespace gb {
 using propexec_fn = void(__fastcall *)(uintptr_t, const uint32_t *, uint8_t, uint8_t);
 propexec_fn g_propexec_orig = nullptr;
 void __fastcall propexec_hook(uintptr_t f, const uint32_t *prop, uint8_t a, uint8_t b)
@@ -1460,7 +1744,39 @@ void __fastcall propexec_hook(uintptr_t f, const uint32_t *prop, uint8_t a, uint
 		}
 	}
 #endif
+#ifndef T7_PUBLIC
+	// v2.0 W6 Build 2a camera recon: every scene-camera property, either fighter (hers and the player's own)
+	if (ok && (pid == 0x84C2 || pid == 0x84CB || pid == 0x8438 || pid == 0x8439 || pid == 0x843A))
+	{
+		const uintptr_t base = t7::exe_base();
+		int32_t mv = -1, tm = -1;
+		t7::rd(f + 0x350, mv), t7::rd(f + 0x1D4, tm);
+		logf("secret cam: property %X = %X on %s (move %d, timer %d, phase %d, args %u %u)", pid, pval,
+			f == base + t7::kLiveP1 ? "P1" : f == base + t7::kLiveP2 ? "P2" : "?", mv, tm, t7::read_global(0x34CD4E0 + 0x14), a, b);
+	}
+#endif
+	// the player's win-pose scene properties while her lose pose is pending. S8.7 (2026-12-12, author: the win pose's
+	// subtitle showed during her lose pose; queue log: the game's event 0x21 - exe+0x7402E0(fighter, the move's name) =
+	// that move's voice line and subtitle - was queued at the part's first frame although 0x84C2 was skipped): it comes
+	// from 0x84CB, so both are held; the restarted win pose runs both at the handover.
+	// Build 1e / 1f (author's test of 1d: "subtitle appears twice - once during her lose pose, and then again during
+	// Leo's win pose"): the subtitle is NOT part of that event (0x21 only plays the voice, sound interface
+	// exe+0x2DC340); it is its own property, run by the same first frame of the pose: 0x8243 = exe+0x71C2CA, clears the
+	// subtitles and shows the line named like the move (subtitle interface [exe+0x34418F8] vtable +0x210 = 0x2E4E40),
+	// 0x829F = the same by number (+0x218 = 0x2E48C0). Both held too (0x8244, which only clears, is let through).
+	// (Build 1e held 0x8312 / 0x836E: read off the WRONG switch table - 0x71FA20 is only walked for ids up to 0x8069;
+	// these cases sit in the table at exe+0x71FCA8, indexed by id - 0x8001. The dev log below showed 0x8243 passing.)
+	if (ok && boss::mute_scene_voice(f))
+	{
+		if (pid == 0x84C2 || pid == 0x84CB || pid == 0x8243 || pid == 0x829F)
+		{
+			logf("secret ai: the player's win-pose scene property (0x%X = %X) held back", pid, pval);
+			return;
+		}
+	}
 	if (ok && pid == 0x8046 && pval == 0x47 && g_mods.no_pc && t7::read_global(t7::kGameMode) == t7::kModePractice)
+		return;
+	if (ok && pid == 0x8435 && skapi::g_hold_prop && skapi::g_hold_prop(f, pid, pval)) // v2.0 W7: a skin's own intro brings its own camera (skins.hpp)
 		return;
 	g_propexec_orig(f, prop, a, b);
 }
@@ -1468,11 +1784,14 @@ void install_propexec()
 {
 	static const uint8_t pro[] = { 0x40, 0x55, 0x41, 0x56, 0x48, 0x8D, 0xAC, 0x24 };
 	auto *pe = reinterpret_cast<void *>(t7::exe_base() + 0x717750);
-	if (std::memcmp(pe, pro, sizeof pro) != 0 || MH_CreateHook(pe, reinterpret_cast<void *>(&propexec_hook),
+	if (coex::cmp(pe, pro, sizeof pro) != 0 || MH_CreateHook(pe, reinterpret_cast<void *>(&propexec_hook),
 		reinterpret_cast<void **>(&g_propexec_orig)) != MH_OK || MH_EnableHook(pe) != MH_OK)
 		logf("mods: move property hook failed (No Power Crush keeps the smoke effect)");
 }
 
+} // namespace gb
+namespace secret { bool hold_stage(); } // v2.0 W6 6c: mode_secret.hpp (the boss fight: no ride to the rooftop)
+namespace gb {
 // Devil's Pit floor break (v1.4 item 3, 2026-11-20). After each round exe+0x6E9A40(p1, p2) picks the next phase: 6 = the
 // floor-break transition (phase 10, then the bottomless layer), 4 = the usual next round. It takes 6 only when the stage
 // has the gimmick (exe+0x6FCF60() == 7, Devil's Pit), someone is at match point, it has not broken yet (+0xAE4) - and
@@ -1512,6 +1831,22 @@ bool g_pit_broke = false;
 
 void __fastcall next_round_hook(uintptr_t a, uintptr_t b)
 {
+	// v2.0 W6 6c (2026-12-06): the secret boss fight stays inside Mishima Building. The game's stage 8 test in this
+	// function (exe+0x6E9B24: p1's stage sequence +0xAE4 == 0 and a side at match point -> drama 9, the ride to the
+	// rooftop) is made to fail for this one call: the sequence reads 1 while the original runs, then is 0 again.
+	if (secret::hold_stage() && t7::read_global(t7::kStageId) == 8 && (a == t7::exe_base() + t7::kLiveP1 || a == t7::exe_base() + t7::kLiveP2))
+	{
+		int *seq = reinterpret_cast<int *>(a + 0xAE4);
+		const bool held = *seq == 0;
+		if (held)
+			*seq = 1;
+		g_next_round_orig(a, b);
+		if (held && *seq == 1)
+			*seq = 0;
+		logf("secret: round end (wins %d-%d) - the stage stays inside%s", t7::read_global(0x34CD4E0 + 0x20), t7::read_global(0x34CD4E0 + 0x110),
+			held ? "" : " (the stage sequence was not 0)");
+		return;
+	}
 	if (!g_pit_jumps_ok || !pit_gb())
 		return g_next_round_orig(a, b);
 	if (t7::read_global(0x34CD4E0 + 0x200) <= 1)
@@ -1552,8 +1887,21 @@ void skip_cpu_checks(bool skip)
 	FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void *>(t7::exe_base() + kSkipCpuJumps[0]), 0x10);
 }
 
+} // namespace gb
+namespace secret { bool drop_intro(int phase); } // v2.0 W6 step 4: mode_secret.hpp (the boss screen holds the intro back)
+namespace gb {
+// v2.0 W7 Mokujin (2026-12-22): called as a phase switch begins, before the game's own work for it (the round call's per-fighter reset
+// exe+0x746AD0 runs inside 0x6E4490) - moku_test.hpp makes a later round's copy here (dev; null = nothing)
+void (*g_phase_pre)(int phase) = nullptr;
 void __fastcall phase_hook(int phase)
 {
+	// the secret boss fight: its intro waits for the boss screen + 3 s of black. Phase 3 too (Build 3b, author's test
+	// 2026-12-12): with the player on the right the game comes through phase 0, whose handler 0x6DF200 can skip the
+	// intro (0x6E7950, a skip press) and ask for the round call (3) straight away - round 1 then ran under the screen
+	if ((phase == 1 || phase == 3) && secret::drop_intro(phase))
+		return;
+	if (g_phase_pre)
+		g_phase_pre(phase);
 	if (!(phase == 4 && g_skip_jumps_ok && t7::read_global(0x34CD4E0 + 0x14) == 10 && pit_gb()))
 		return g_phase_orig(phase);
 	skip_cpu_checks(true);
@@ -1572,14 +1920,14 @@ void install_pit_break()
 	auto *f = reinterpret_cast<void *>(base + kNextRoundFn);
 	g_pit_jumps_ok = std::memcmp(reinterpret_cast<void *>(base + kPitCpuJumps[0] - 7), j0, sizeof j0) == 0 &&
 		std::memcmp(reinterpret_cast<void *>(base + kPitCpuJumps[1] - 7), j1, sizeof j1) == 0;
-	const bool ok = g_pit_jumps_ok && std::memcmp(f, pro, sizeof pro) == 0 &&
+	const bool ok = g_pit_jumps_ok && coex::cmp(f, pro, sizeof pro) == 0 &&
 		MH_CreateHook(f, reinterpret_cast<void *>(&next_round_hook), reinterpret_cast<void **>(&g_next_round_orig)) == MH_OK && MH_EnableHook(f) == MH_OK;
 	static const uint8_t ph_pro[] = { 0x4C, 0x8B, 0xDC, 0x55, 0x49, 0x8D, 0x6B, 0xE8, 0x48, 0x81, 0xEC, 0x10 };
 	static const uint8_t k0[] = { 0x44, 0x39, 0xBF, 0x70, 0x15, 0x00, 0x00, 0x75, 0x44 }, k1[] = { 0x44, 0x39, 0xBE, 0x70, 0x15, 0x00, 0x00, 0x75, 0x3B };
 	auto *ph = reinterpret_cast<void *>(base + kPhaseFn);
 	g_skip_jumps_ok = std::memcmp(reinterpret_cast<void *>(base + kSkipCpuJumps[0] - 7), k0, sizeof k0) == 0 &&
 		std::memcmp(reinterpret_cast<void *>(base + kSkipCpuJumps[1] - 7), k1, sizeof k1) == 0;
-	const bool ok2 = ok && g_skip_jumps_ok && std::memcmp(ph, ph_pro, sizeof ph_pro) == 0 &&
+	const bool ok2 = ok && g_skip_jumps_ok && coex::cmp(ph, ph_pro, sizeof ph_pro) == 0 &&
 		MH_CreateHook(ph, reinterpret_cast<void *>(&phase_hook), reinterpret_cast<void **>(&g_phase_orig)) == MH_OK && MH_EnableHook(ph) == MH_OK;
 	logf("gb: Devil's Pit floor break in Ghost Battle %s, skip catch-up %s", ok ? "on" : "OFF (unexpected code)", ok2 ? "on" : "OFF");
 }
@@ -1598,7 +1946,7 @@ bool install()
 	static const uint8_t next_pro[] = { 0x40, 0x53, 0x57, 0x41, 0x54, 0x41, 0x57 }; // push rbx/rdi/r12/r15
 	static const uint8_t ghost_pro[] = { 0x4D, 0x85, 0xC9, 0x0F, 0x84 };             // test r9,r9; je
 	auto *next = reinterpret_cast<void *>(base + kTreasureNext), *ghost = reinterpret_cast<void *>(base + kApplyGhost);
-	if (std::memcmp(next, next_pro, sizeof next_pro) != 0 || std::memcmp(ghost, ghost_pro, sizeof ghost_pro) != 0)
+	if (coex::cmp(next, next_pro, sizeof next_pro) != 0 || coex::cmp(ghost, ghost_pro, sizeof ghost_pro) != 0)
 	{
 		logf("gb: Treasure code mismatch, Ghost Battle off");
 		return false;

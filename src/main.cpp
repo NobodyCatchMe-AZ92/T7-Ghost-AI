@@ -19,6 +19,7 @@
 #include <MinHook.h>
 #include <d3d11.h>
 #include <dxgi.h>
+#include <wincodec.h> // v2.0 Ghost Tournament WINNER! artwork (PNG via WIC)
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
@@ -38,7 +39,9 @@
 #include <ctime>
 #include <map>
 #include <set>
+#include <deque>
 #include <mutex>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -47,16 +50,44 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
 namespace jb { // Jukebox Infinity built in: jukebox/src/main.cpp (T7JB_EMBEDDED), see jukebox_embed.hpp
 bool embed_claim(HMODULE self, const std::wstring &win64, const std::wstring &log_name);
 void embed_start();
+struct HostHooks // (the same struct as in jukebox/src/common.hpp: our coexist.hpp stands in for its hook calls)
+{
+	int (*create)(void *target, void *detour, void **orig);
+	int (*enable)(void *target);
+	int (*same)(const void *code, const void *want, size_t n);
+	void *(*caller)(void *return_address);
+	void (*before_hooks)();
+};
+void embed_host_hooks(const HostHooks *h);
 uint32_t embed_post_flags(const wchar_t *ev, uint32_t flags);
 void embed_post_done(const wchar_t *ev, uint32_t r);
 const wchar_t *embed_version();
+void embed_set_menu_ext(void *cursor, void *confirm, void *info, void *after_update);
+int embed_bg_current();
+void embed_bg_scene(int idx);
+void embed_usm_redirect(const wchar_t *game_name, const wchar_t *file);
+void embed_usm_map(const wchar_t *game_name, const wchar_t *file); // v2.0 W4: loose stage movies
+void embed_pak_filter(bool (*fn)(void *pak, const wchar_t *file)); // v2.0 W4: our stage paks' answers, asked in its FPakFile::Find hook
+void embed_host_song(const wchar_t *rel, int carrier, int pct);
+void embed_host_tournament(bool on);
+void embed_custom_stages(const wchar_t *const *names, const int *bases, int n); // v2.0 W4 4.7: a stage list entry per Custom Slot
+void embed_custom_current(const wchar_t *name);                                 // ... and the one the fight being set up is on
+void embed_host_mute(bool on);
+void embed_host_bgm_mute(bool on); // v2.0 W6: music only (the secret boss screen)
+void embed_host_fight_song(const wchar_t *abs); // v2.0 W6 Build 1: the secret boss fight's song (nullptr = off)
+void embed_host_reader(bool (*fn)(const wchar_t *path, std::vector<uint8_t> &out)); // v2.0: files the host keeps packed (machine_media.hpp)
 }
 
 namespace {
 
-#define T7_VERSION_STR "1.4a" // keep in step with the t7ghost.ini header (tools/write_ini.py)
+#define T7_VERSION_STR "2.0a" // keep in step with the t7ghost.ini header (tools/write_ini.py)
 constexpr const char *kModVersion = T7_VERSION_STR;
 std::wstring g_dir; // .../Win64/t7ghost/
+// 2026-12-25 (author): "Single Player Expansion Enabled" (F1, the last row; ini [expansion] enabled, default 1), read once in
+// DllMain. Off = only the F1 panel starts (its Present hook and its keys): no game hook, mode, stage, Jukebox, add-on, T7 Plus
+// side-by-side hook, Update Checker or save guard - the game runs as without the mod
+bool g_spe_off = false;                  // this game start
+std::atomic<bool> g_spe_setting{ true }; // the checkbox (applies from the next game start)
 FILE *g_log = nullptr;
 std::mutex g_log_mx;
 
@@ -85,6 +116,14 @@ std::wstring stamp_name(const wchar_t *prefix, const wchar_t *ext)
 	wcsftime(buf, 64, L"%Y%m%d_%H%M%S", &lt);
 	return g_dir + prefix + buf + ext;
 }
+
+#include "coexist.hpp" // v2.0 (2026-12-24): our hooks next to another mod's on the same game functions (from here on every MH_CreateHook /
+                        // MH_EnableHook / _ReturnAddress() of this file set goes through it)
+#include "t7plus.hpp"  // v2.0 (2026-12-24): T7 Plus side by side
+
+#ifdef T7_TESTER
+#include "tester_build.hpp" // v2.0 testers' build: the tester's name, the box, the start check (tools/build_tester.py)
+#endif
 
 bool game_focused()
 {
@@ -532,6 +571,27 @@ uint32_t g_side[2] = {};
 std::atomic<ghost::Brain *> g_brain = nullptr;
 std::atomic<bool> g_ai_active = false;
 std::atomic<int> g_ai_idx = -1; // side the AI drives while active (0 = P1, 1 = P2)
+// v2.0 F-GVG (Ghost vs Ghost, 2026-11-23): a SECOND Brain drives the other side (the human's) while g_gvg is set, so two
+// Ghosts fight each other (Ghost Tournament spectating). Loaded like the first (load_brain) with its learning callbacks
+// cleared; while a GvG fight runs the first Brain's learning is paused too (no "habits" learned from a Ghost, no learned
+// frame data written). Recorders / adapt notes / AI trace stay off for it.
+std::atomic<ghost::Brain *> g_brain2{ nullptr };
+std::atomic<bool> g_gvg{ false };
+std::atomic<bool> g_gvg_on{ false }; // the second Brain is driving now
+std::atomic<bool> g_gvg_load_req{ false }; // the worker loads the second Brain (Ghost Tournament start)
+
+#include "addons_api.hpp" // v2.0 W5 5.2: the Ghost files of the add-ons that are switched on; 5.8: their Ghost AI presets (defined in addons.hpp)
+// v2.0 W5 5.8: the add-on preset that was chosen is no longer installed (F1 says so until a preset is picked)
+std::mutex g_ai_lost_mx;
+std::string g_ai_preset_lost;
+std::string ai_preset_lost(bool clear = false)
+{
+	std::lock_guard lk(g_ai_lost_mx);
+	std::string s = g_ai_preset_lost;
+	if (clear)
+		g_ai_preset_lost.clear();
+	return s;
+}
 
 // the Ghost AI values as saved in the ini (Custom Settings); a chosen preset overrides them in memory only
 void read_ai_values(ghost::Settings &c)
@@ -565,6 +625,45 @@ void read_ai_values(ghost::Settings &c)
 	}
 	c.ai_preset = std::clamp(geti(L"ai", L"ai_preset", 3), 0, int(std::size(ghost::kAiPresets)) - 1);
 	ghost::apply_ai_preset(c, c.ai_preset);
+	// v2.0 W5 5.8: an add-on's preset on top - [ai] ai_preset_addon = its name ([ai] ai_preset is then 3, what a build
+	// without the add-on falls back to)
+	wchar_t wname[128] = L"";
+	GetPrivateProfileStringW(L"ai", L"ai_preset_addon", L"", wname, 128, ini.c_str());
+	char name[sizeof c.ai_preset_name] = "";
+	WideCharToMultiByte(CP_UTF8, 0, wname, -1, name, int(sizeof name), nullptr, nullptr);
+	name[sizeof name - 1] = 0;
+	c.ai_preset_name[0] = 0;
+	if (!name[0])
+		return;
+	for (const addons::AiPreset &p : addons::ai_presets())
+		if (_stricmp(p.name.c_str(), name) == 0)
+		{
+			c.reaction_frames = p.reaction, c.input_read_chance = p.read, c.guard_skill = p.guard, c.decision_skill = p.decision;
+			c.adapt = p.adapt, c.throw_break = p.throw_break, c.punish_skill = p.punish, c.combo_style = p.combo;
+			c.wall_awareness = p.walls, c.timer_awareness = p.timers;
+			c.ai_preset = ghost::kAiPresetAddon;
+			strncpy_s(c.ai_preset_name, p.name.c_str(), _TRUNCATE);
+			logf("settings: Ghost AI preset \"%s\" of the add-on \"%s\" (reaction %d, read %d, guard %d, decision %d, adapt %d, throw break %d, punish %d, combo %d, walls %d, timer %d)",
+				p.name.c_str(), p.pack.c_str(), p.reaction, p.read, p.guard, p.decision, p.adapt, p.throw_break, p.punish, p.combo, int(p.walls), int(p.timers));
+			return;
+		}
+	if (!addons::ai_presets_ready())
+	{
+		// the add-ons are still being read (the first seconds of a game start): the built-in preset above until then;
+		// the worker calls this again when the list is there (addons::g_presets_changed)
+		strncpy_s(c.ai_preset_name, name, _TRUNCATE);
+		return;
+	}
+	// its add-on was unticked or removed: Challenging, and F1 says so
+	WritePrivateProfileStringW(L"ai", L"ai_preset_addon", nullptr, ini.c_str());
+	WritePrivateProfileStringW(L"ai", L"ai_preset", L"3", ini.c_str());
+	c.ai_preset = 3;
+	ghost::apply_ai_preset(c, 3);
+	{
+		std::lock_guard lk(g_ai_lost_mx);
+		g_ai_preset_lost = name;
+	}
+	logf("settings: the Ghost AI preset \"%s\" is no longer installed - Challenging is used", name);
 }
 
 ghost::Brain *load_brain()
@@ -603,6 +702,8 @@ ghost::Brain *load_brain()
 	b->cfg.gb_rename = geti(L"ghost_battle", L"rename", 1) != 0;
 	b->cfg.gb_hide_chests = geti(L"ghost_battle", L"hide_chests", 1) != 0;
 	b->cfg.gb_skip_chest_anim = geti(L"ghost_battle", L"skip_chest_opening", 1) != 0;
+	b->cfg.gb_skip_unlock_popups = geti(L"ghost_battle", L"skip_unlock_popups", 0) != 0;
+	b->cfg.gb_unranked = geti(L"ghost_battle", L"unranked", 0) != 0;
 	b->cfg.mod_no_rage = geti(L"modifiers", L"no_rage", 0) != 0;
 	b->cfg.mod_health = std::clamp(geti(L"modifiers", L"health", 100), 25, 500);
 	b->cfg.mod_no_pc = geti(L"modifiers", L"no_power_crush", 0) != 0;
@@ -625,14 +726,31 @@ ghost::Brain *load_brain()
 	// Per character ([profiles] c<char>=...): "merged" (default since v0.5.1) = all players as one;
 	// "hybrid" = the best profile's style, the other players fill gaps and compete for punishes/combos;
 	// or a profile name = that player only.
-	std::map<int, std::vector<std::string>> by_char; // best first (index order)
+	std::map<int, std::vector<std::string>> by_char; // best first (index order); add-on profiles after the shipped ones
+	// v2.0 W5 5.2: Ghost Data add-ons join in (never replace: a clashing name is left out - addons::merge_index)
+	const addons::GhostFiles packs = addons::ghost_files();
+	std::map<std::string, std::wstring> pack_file; // an add-on profile's name -> its file
 	{
+		std::vector<addons::IndexRow> shipped;
 		std::ifstream idx(dir + L"index.txt");
 		int cid, frames;
 		std::string name;
 		while (idx >> cid >> name >> frames)
-			by_char[cid].push_back(name);
+			shipped.push_back({ cid, name, frames, {} });
+		for (const auto &[c, rows] : addons::merge_index(shipped, packs.profiles))
+			for (const addons::IndexRow &r : rows)
+			{
+				by_char[c].push_back(r.name);
+				if (!r.path.empty())
+					pack_file[r.name] = r.path;
+			}
+		if (!pack_file.empty())
+			logf("brain: %zu Ghost profile(s) from add-ons", pack_file.size());
 	}
+	const auto profile_path = [&](const std::string &n) {
+		const auto it = pack_file.find(n);
+		return it != pack_file.end() ? it->second : dir + std::wstring(n.begin(), n.end()) + L".t7p";
+	};
 	for (auto &[cid, names] : by_char)
 	{
 		wchar_t want_w[64];
@@ -656,7 +774,7 @@ ghost::Brain *load_brain()
 		for (const auto &n : use)
 		{
 			ghost::Profile other;
-			if (!ghost::load_profile(dir + std::wstring(n.begin(), n.end()) + L".t7p", other))
+			if (!ghost::load_profile(profile_path(n), other) || other.char_id != cid)
 				continue;
 			if (prof.char_id < 0)
 				prof = std::move(other);
@@ -675,6 +793,7 @@ ghost::Brain *load_brain()
 		b->profiles.emplace(cid, std::move(prof));
 	}
 	b->profile_names = by_char;
+	b->profile_files = pack_file;
 	// moves the AI has blocked before: frames it really had afterwards (learned live, kept across sessions)
 	{
 		std::ifstream lf(g_dir + L"learned_framedata.txt");
@@ -726,6 +845,8 @@ ghost::Brain *load_brain()
 			while (FindNextFileW(h, &fd));
 			FindClose(h);
 		}
+		for (const std::wstring &f : packs.routes) // W5 5.2: add-ons' combo data is added to ours
+			n += ghost::load_routes(f, b->routes);
 		logf("brain: %d combo routes for %zu characters (combo style %d)", n, b->routes.size(), b->cfg.combo_style);
 		n = 0;
 		if (HANDLE h = FindFirstFileW((g_dir + L"combos\\punishes_*.txt").c_str(), &fd); h != INVALID_HANDLE_VALUE)
@@ -736,6 +857,8 @@ ghost::Brain *load_brain()
 			while (FindNextFileW(h, &fd));
 			FindClose(h);
 		}
+		for (const std::wstring &f : packs.punishes)
+			n += ghost::load_punishes(f, b->punishes);
 		logf("brain: %d punishes for %zu characters (punishment proficiency %d%%)", n, b->punishes.size(), b->cfg.punish_skill);
 		n = 0;
 		if (HANDLE h = FindFirstFileW((g_dir + L"combos\\walls_*.txt").c_str(), &fd); h != INVALID_HANDLE_VALUE)
@@ -747,6 +870,15 @@ ghost::Brain *load_brain()
 			FindClose(h);
 			logf("brain: %d wall ender(s) for %zu characters", n, b->walls.size());
 		}
+		if (!packs.wall_enders.empty())
+		{
+			int n = 0;
+			for (const std::wstring &f : packs.wall_enders)
+				n += ghost::load_wall_enders(f, b->walls);
+			logf("brain: %d wall ender(s) more from add-ons", n);
+		}
+		for (const std::wstring &f : packs.taunts)
+			n += ghost::load_taunts(f, b->taunts);
 		if (HANDLE h = FindFirstFileW((g_dir + L"combos\\taunts_*.txt").c_str(), &fd); h != INVALID_HANDLE_VALUE)
 		{
 			do
@@ -795,8 +927,57 @@ void ai_trace(ghost::Brain *b, uintptr_t p, uint32_t held, uint32_t pressed, int
 // Which side the AI drives (0 = P1, 1 = P2, -1 = none). Offline only (game mode 2):
 //   Practice: the dummy (P2) when it is set to CPU at Ultra Hard;
 //   Arcade / Treasure Battle (if enabled): whichever side the game's CPU controls (+0x1570), either side;
+//   VS Ghost Opponent (vs_ghost.hpp): the mode's CPU side;
 //   VS (two humans), online, replays, menus: never.
 const char *g_ai_mode = "";
+// v2.0 task 2 "VS Ghost Opponent" (2026-12-24, vs_ghost.hpp): the side the mode's CPU plays in offline VS Battle (-1 = the
+// mode is not running). VS knows no CPU: that side's fighter is held at controller type 1 (fighter +0x1570, the research notes 3.1 -
+// the game never writes it back during a match), so the game's own CPU plays it; the Ghost AI takes that side on top when
+// the character has a Ghost profile (ai_side below).
+std::atomic<int> g_vsgo_cpu{ -1 };
+// v2.0 task 3 "Ghost VS Ghost" (2026-12-24, vs_ghost.hpp): both sides are the mode's. A side with a Ghost (AI enabled + a
+// profile for its character) is driven by a Ghost - the first Brain (ai_side) or the second (the F-GVG branch below).
+// Controller types: the right side is always held at 1 (the game's CPU underneath), the left side only when it has no Ghost.
+// The game's intro / win-pose skip (0x6E7950(f1, f2)) takes the PLAYER-type fighter's Start when exactly one side is a
+// player; two CPU sides = no skip, two player sides = each side its own Start (the right one has no controller). Author's
+// tests 2026-12-24: two player sides - only the left intro skipped; both held (the Ghost check met the first fight frame,
+// before the fighters' characters were in) - none. So the check reads the fight settings' characters (the picks).
+std::atomic<bool> g_vsgo_both{ false };
+void gvg_learning(bool on);
+int (*g_vsgo_cfg_char)(int side) = nullptr; // vs_ghost.hpp: the side's character in the fight settings (-1 = not known)
+bool vsgo_ghost_side(int idx) // the fighter on side idx has a Ghost
+{
+	const ghost::Brain *b = g_brain;
+	int32_t ch = g_vsgo_cfg_char ? g_vsgo_cfg_char(idx) : -1;
+	if (ch < 0 && !t7::rd(t7::exe_base() + (idx ? t7::kLiveP2 : t7::kLiveP1) + 0xDC, ch))
+		return false;
+	return b && b->cfg.enabled && b->has_profile(ch);
+}
+void (*g_vsgo_fight_tick)(uintptr_t fighter) = nullptr; // vs_ghost.hpp: once per frame for the CPU side's fighter
+void vsgo_cpu_hold(uintptr_t p, int idx)
+{
+	const int cpu = g_vsgo_cpu.load();
+	const bool both = g_vsgo_both.load(), fight = t7::read_global(t7::kGameMode) == t7::kModePractice && t7::read_global(t7::kBattleType) == t7::kBattleVs;
+	static bool parked = false; // Ghost VS Ghost: the first Brain's learning is parked for the whole fight
+	if (both && fight && idx >= 0)
+		gvg_learning(false), parked = true;
+	else if (parked && !both)
+		gvg_learning(true), parked = false;
+	if (cpu < 0 || !fight)
+		return;
+	if (idx == cpu && g_vsgo_fight_tick) // once a frame (the CPU level, the mode's fight bookkeeping)
+		g_vsgo_fight_tick(p);
+	if (both ? idx == 0 && vsgo_ghost_side(0) : idx != cpu)
+		return;
+	int32_t c = -1;
+	if (!t7::rd(p + t7::kIsCpu, c))
+		return;
+	if (c != 1)
+	{
+		*reinterpret_cast<volatile int32_t *>(p + t7::kIsCpu) = 1;
+		logf("vsgo: P%d is the CPU's (controller type was %d)%s", idx + 1, c, !both ? "" : idx == 0 ? " - no Ghost for this side" : (vsgo_ghost_side(1) ? " - its Ghost plays on top" : " - no Ghost for this side"));
+	}
+}
 int ai_side(const ghost::Settings &cfg);
 int ai_side(const ghost::Settings &cfg)
 {
@@ -806,7 +987,8 @@ int ai_side(const ghost::Settings &cfg)
 	if (bt == t7::kBattlePractice)
 	{
 		g_ai_mode = "Practice";
-		return t7::read_global(t7::kDummyIsCpu) == 1 && t7::read_global(t7::kCpuLevel) == t7::kUltraHard ? 1 : -1;
+		// (with T7 Plus: not while it uses the dummy itself - recording, playback, punish training; t7plus.hpp)
+		return t7::read_global(t7::kDummyIsCpu) == 1 && t7::read_global(t7::kCpuLevel) == t7::kUltraHard && !t7p::dummy_taken() ? 1 : -1;
 	}
 	if ((bt == t7::kBattleArcade && cfg.arcade) || (bt == t7::kBattleTreasure && cfg.treasure))
 	{
@@ -819,6 +1001,16 @@ int ai_side(const ghost::Settings &cfg)
 			return 0;
 		if (c2 == 1 && c1 != 1)
 			return 1;
+	}
+	if (bt == t7::kBattleVs && g_vsgo_cpu.load() >= 0 && g_vsgo_both.load()) // v2.0 task 3: Ghost VS Ghost - the first Brain takes a
+	{                                                                          // side with a Ghost (P2 first), the second the other
+		g_ai_mode = "Ghost VS Ghost";
+		return vsgo_ghost_side(1) ? 1 : vsgo_ghost_side(0) ? 0 : 1;
+	}
+	if (bt == t7::kBattleVs && g_vsgo_cpu.load() >= 0) // v2.0 task 2: VS Ghost Opponent's CPU side (vs_ghost.hpp)
+	{
+		g_ai_mode = "VS Ghost Opponent";
+		return g_vsgo_cpu.load();
 	}
 	return -1;
 }
@@ -886,7 +1078,7 @@ void gb_record_tick()
 	const bool treasure = t7::read_global(t7::kBattleType) == t7::kBattleTreasure;
 	const bool result = t7::read_global(0x34D6C04) != 0; // gbm::kResultMenu: the fight is over
 	const int ai = b ? ai_side(b->cfg) : -1;
-	const bool want = g_gb_record && b && b->cfg.ghost_battle && treasure && ai >= 0 && !result && t7::ring_base() != 0;
+	const bool want = g_gb_record && !g_gvg && b && b->cfg.ghost_battle && treasure && ai >= 0 && !result && t7::ring_base() != 0;
 	if (g_rec.f && !g_gbr.on)
 		return; // something else is recording (replay / manual / combo lab)
 	int32_t c[2] = { -1, -1 };
@@ -945,7 +1137,11 @@ struct Mods { bool no_rage = false, no_pc = false, no_screw = false, no_wb = fal
 // We scale the max copies and keep the current health in step: whenever the game (re)sets the max (a new
 // match / round) and whenever the health goes UP (round start, Practice refill), it becomes the scaled max.
 constexpr uintptr_t kHealth = 0x14E0, kFnDecodeInt = 0x255A60, kFnEncodeInt = 0x2D0EA0;
-struct HealthState { int32_t base = 0, target = 0, last = 0, seen = 0; } g_health[2];
+// force (v2.0 W6, author's test 2026-12-06): set at every new match - apply the percent once even when the game's max is
+// the same number as before (between two fights it refills the bars on the result screen and sets the same max for
+// round 1, so neither 'a new max' nor 'a refill' was seen and round 1 kept the plain bar - the Health modifier and the
+// secret boss's 600 % only came with round 2)
+struct HealthState { int32_t base = 0, target = 0, last = 0, seen = 0; bool force = false; } g_health[2];
 int32_t health_get(uintptr_t p)
 {
 	uint32_t chk = 0;
@@ -962,6 +1158,17 @@ void health_set(uintptr_t p, int32_t v)
 	const uint32_t chk = reinterpret_cast<uint32_t(__fastcall *)(int32_t, uint64_t)>(t7::exe_base() + kFnEncodeInt)(v, key);
 	*reinterpret_cast<volatile uint32_t *>(p + kHealth + 8) = chk;
 }
+// v2.0 Survival (F-CARRY, modes.hpp / gbmenu.hpp): the human side's health at the end of a won fight, in permille of
+// the max; the next fight starts with it + 10% of the max (author 2026-11-22; the design doc said 15%), capped at full.
+// -1 = nothing to carry.
+std::atomic<int> g_carry_side{ -1 }, g_carry_permille{ -1 };
+// armed by Ghost Battle's next-fight setup (ghostbattle.hpp): from then until "Fight!" (battle phase +0x14 == 4) the
+// carried health is held on that side every frame - the game refills the bars during the result screen and at the
+// round setup, so there is no "health went up" moment to catch (author's test 2026-11-22: full bar every fight)
+std::atomic<bool> g_carry_armed{ false };
+// each side's health in permille while the fight is ON (battle phase +0x14 == 4): by the time the result window opens
+// the game has refilled the bars (author's test 2026-11-22: carried 100% every time), so the last in-fight value counts
+std::atomic<int> g_fight_permille[2] = { -1, -1 };
 void health_tick(uintptr_t p, int idx, int pct)
 {
 	// per round (author, 2026-10-29): the slider's value is taken whenever the game sets the max (a new match /
@@ -971,11 +1178,40 @@ void health_tick(uintptr_t p, int idx, int pct)
 	if (!t7::rd(p + 0x14FC, mx) || mx <= 0)
 		return;
 	const int32_t cur = health_get(p);
-	const bool game_max = mx != st.seen;            // the game (re)set the max
+	const int phase = t7::read_global(0x34CD4E0 + 0x14);
+	if (phase == 4)
+		g_fight_permille[idx] = int(int64_t(cur) * 1000 / mx);
+	if (g_carry_armed && idx == g_carry_side && g_carry_permille >= 0)
+	{
+		if (phase == 4) // the fight is on: the carried health stands
+		{
+			g_carry_armed = false, g_carry_permille = -1;
+			logf("survival: fight starts at %d (%d.%d%%)", cur >> 16, int(int64_t(cur) * 1000 / mx) / 10, int(int64_t(cur) * 1000 / mx) % 10);
+		}
+		else
+		{
+			// the Health Modifier's max first (author's test 2026-11-29: at 25% the carry gave +10% of the UNSCALED bar and
+			// the bar showed the change only after a hit - the early return skipped the scaling below, so the game's fresh
+			// max stayed and the carried share was taken of it); then the share + 10% of that scaled max
+			const int32_t base = mx == st.target && st.base > 0 ? st.base : mx; // our scaled max, or the game's (re)set one
+			const int32_t target = int32_t(int64_t(base) * pct / 100);
+			if (target != mx)
+				for (const uintptr_t o : { 0x14F8, 0x14FC, 0x1500 })
+					*reinterpret_cast<volatile int32_t *>(p + o) = target;
+			const int pm = std::min(1000, g_carry_permille + 100);
+			const int32_t want = std::max<int32_t>(1, int32_t(int64_t(target) * pm / 1000));
+			if (cur != want)
+				health_set(p, want);
+			st = { base, target, health_get(p), target };
+			return;
+		}
+	}
+	const bool game_max = mx != st.seen || st.force; // the game (re)set the max, or a new match
 	const bool refill = cur > st.last && cur >= mx;  // back to full
 	if (game_max || refill)
 	{
-		const int32_t base = game_max || st.base <= 0 ? mx : st.base; // the unscaled max
+		// the unscaled max: the game's - unless the bar still holds OUR scaled max (a forced pass: never scale it twice)
+		const int32_t base = mx == st.target && st.base > 0 && mx != st.base ? st.base : game_max || st.base <= 0 ? mx : st.base;
 		const int32_t target = int32_t(int64_t(base) * pct / 100);
 		if (target != mx)
 			for (const uintptr_t o : { 0x14F8, 0x14FC, 0x1500 })
@@ -988,9 +1224,11 @@ void health_tick(uintptr_t p, int idx, int pct)
 		st = { base, target, health_get(p), target };
 		return;
 	}
-	if (cur > st.last && cur < st.target)
+	// health went up to the game's own (unscaled) max - a Practice refill, which stops there when the slider is above
+	// 100%: on to the scaled max. A smaller rise is the game's own healing (v1.4b, author 2026-11-28: Eliza's throw,
+	// Yoshimitsu's meditation, Lei's drinking taunt healed to 100% at any Health setting - every rise used to count)
+	if (cur > st.last && cur >= std::min(st.base, st.target) && cur < st.target)
 	{
-		// health went up (a Practice refill on its way): to the max
 		health_set(p, st.target);
 		logf("mods: health P%d: refill %d -> %d", idx + 1, cur >> 16, st.target >> 16);
 	}
@@ -1067,7 +1305,7 @@ void install_root_scale()
 {
 	static const uint8_t pro[] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x40 }; // mov [rsp+8],rbx; push rdi; sub rsp,0x40
 	auto *fn = reinterpret_cast<void *>(t7::exe_base() + 0x6E73C0);
-	if (std::memcmp(fn, pro, sizeof pro) != 0 || MH_CreateHook(fn, reinterpret_cast<void *>(&root_scale_hook),
+	if (coex::cmp(fn, pro, sizeof pro) != 0 || MH_CreateHook(fn, reinterpret_cast<void *>(&root_scale_hook),
 		reinterpret_cast<void **>(&g_root_scale_orig)) != MH_OK || MH_EnableHook(fn) != MH_OK)
 		logf("mods: root motion hook failed (Backdash / Sidestep Distance have no effect)");
 }
@@ -1083,6 +1321,8 @@ void install_root_scale()
 // (8% a frame) so the camera zooms out smoothly. The height offset moves the eye and the look-at up together (a straight
 // lift, no tilt - the author's spec) with the same weight. Every game mode, online too (author, 2026-11-02): it only changes what this
 // screen shows - nothing of the fight.
+namespace boss { bool scene_view(float *v); bool scene_view_any(uintptr_t dst, float *v); } // secret_boss.hpp: her scene cameras (v2.0 W6 Build 2a)
+namespace skins { bool intro_lift(uintptr_t dst, float *v); bool scene_view(uintptr_t dst, float *v); void scene_tick(uintptr_t p, int idx); void idle_tick(uintptr_t p, int idx); } // skins.hpp: a taller skin's intro shots go up (v2.0 W7, Raven); a skin's own scene camera (Bruce's win pose)
 std::atomic<int> g_cam_pct{ 100 }, g_cam_height{ 0 }; // height in mm (the views are in mm)
 std::atomic<float> g_cam_share{ 1.0f };                // how much of the final view is the battle camera (eased)
 using CamSetFn = int64_t(__fastcall *)(float *, const float *);
@@ -1091,6 +1331,28 @@ int64_t __fastcall cam_set_hook(float *dst, const float *src)
 {
 	const int pct = g_cam_pct.load(std::memory_order_relaxed), height_mm = g_cam_height.load(std::memory_order_relaxed);
 	const uintptr_t base = t7::exe_base();
+	if (reinterpret_cast<uintptr_t>(dst) == base + 0x34DE4F0)
+	{
+		float sv[14];
+		std::memcpy(sv, src, sizeof sv);
+		if (skins::scene_view(reinterpret_cast<uintptr_t>(dst), sv)) // v2.0 W7: a skin's own scene (Bruce's intro / win pose, offline; also after the machine's lose pose)
+			return g_cam_set_orig(dst, sv);
+		if (boss::scene_view(sv)) // v2.0 W6 Build 2a: the secret boss's scene cameras (offline boss fight only)
+			return g_cam_set_orig(dst, sv);
+		if (skins::intro_lift(reinterpret_cast<uintptr_t>(dst), sv)) // v2.0 W7: a taller skin's intro (Raven)
+			return g_cam_set_orig(dst, sv);
+	}
+	else
+	{
+		float sv[14];
+		std::memcpy(sv, src, sizeof sv);
+		if (skins::scene_view(reinterpret_cast<uintptr_t>(dst), sv)) // v2.0 W7: a skin's own scene, every view (phase 8 draws from another one)
+			return g_cam_set_orig(dst, sv);
+		if (boss::scene_view_any(reinterpret_cast<uintptr_t>(dst), sv)) // W6 Build 2a: her win pose, every other view too
+			return g_cam_set_orig(dst, sv);
+		if (skins::intro_lift(reinterpret_cast<uintptr_t>(dst), sv)) // v2.0 W7: a taller skin's intro, every view (the screen's is not 0x34DE4F0)
+			return g_cam_set_orig(dst, sv);
+	}
 	if ((pct == 100 && height_mm == 0) || reinterpret_cast<uintptr_t>(dst) != base + 0x34DE4F0)
 		return g_cam_set_orig(dst, src);
 	// the changed view is built first and handed to the game's own copy, so the final view never holds the unchanged
@@ -1131,6 +1393,10 @@ int64_t __fastcall cam_set_hook(float *dst, const float *src)
 // keeps the Camera Distance and drops the lift. Add the lift to both after it (no tilt, nothing accumulates).
 namespace warmup { void round_cam(uintptr_t self); }
 namespace gbm { void native_tick_guarded(); } // gbmenu.hpp (included later)
+namespace addons { void game_frame(); }       // addons_plugins.hpp (included later): v2.0 W5 5.5, the plugins' fight frame
+namespace teamhud { void frame(); } // team_hud.hpp (included later): Team Battle dots 6-8
+namespace lbar { void frame(); }    // lifebars.hpp (included later): W7 Step B, the unlock windows
+namespace skins { void items_frame(); } // skins.hpp (included later): W7 special skins
 using RoundCamFn = int64_t(__fastcall *)(uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 RoundCamFn g_round_cam_orig = nullptr;
 int64_t __fastcall round_cam_hook(uintptr_t self, uintptr_t a2, uintptr_t a3, uintptr_t a4)
@@ -1151,12 +1417,12 @@ void install_cam_set()
 {
 	static const uint8_t pro[] = { 0x48, 0x83, 0xEC, 0x28, 0x0F, 0x10, 0x02, 0x0F, 0x11, 0x01 }; // sub rsp,0x28; movups xmm0,[rdx]; movups [rcx],xmm0
 	auto *fn = reinterpret_cast<void *>(t7::exe_base() + 0x6E2030);
-	if (std::memcmp(fn, pro, sizeof pro) != 0 || MH_CreateHook(fn, reinterpret_cast<void *>(&cam_set_hook),
+	if (coex::cmp(fn, pro, sizeof pro) != 0 || MH_CreateHook(fn, reinterpret_cast<void *>(&cam_set_hook),
 		reinterpret_cast<void **>(&g_cam_set_orig)) != MH_OK || MH_EnableHook(fn) != MH_OK)
 		logf("mods: camera hook failed (Camera Distance has no effect)");
 	static const uint8_t rpro[] = { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10, 0x48, 0x89, 0x70, 0x18 }; // mov rax,rsp; mov [rax+10],rbx; mov [rax+18],rsi
 	auto *rf = reinterpret_cast<void *>(t7::exe_base() + 0x6F1F40);
-	if (std::memcmp(rf, rpro, sizeof rpro) != 0 || MH_CreateHook(rf, reinterpret_cast<void *>(&round_cam_hook),
+	if (coex::cmp(rf, rpro, sizeof rpro) != 0 || MH_CreateHook(rf, reinterpret_cast<void *>(&round_cam_hook),
 		reinterpret_cast<void **>(&g_round_cam_orig)) != MH_OK || MH_EnableHook(rf) != MH_OK)
 		logf("mods: round-start camera hook failed (the height is not kept in round-start shots)");
 }
@@ -1321,6 +1587,9 @@ void wb_patch(bool on)
 	}
 }
 
+namespace secret { int health_pct(int idx, int pct); int camera_pct(int pct); } // v2.0 W6: mode_secret.hpp (included later)
+// v2.0 W6 Build 1: the secret boss herself (secret_boss.hpp, included later; both builds)
+namespace boss { void frame(); void fighter(uintptr_t p, int idx); void input(int idx, uint32_t &held, uint32_t &pressed); bool owns(int idx); void dev_hooks(); bool scene_view(float *v); }
 void mods_tick(uintptr_t p, int idx, const ghost::Brain *b)
 {
 	static int prev_mode = -1;
@@ -1371,6 +1640,8 @@ void mods_tick(uintptr_t p, int idx, const ghost::Brain *b)
 	pc_patch(mode == t7::kModePractice && g_mods.no_pc);
 	if (idx == 0)
 		wb_patch(mode == t7::kModePractice && g_mods.no_wb);
+	if (idx == 0 && new_match) // the health percent applies from round 1 of every match (see HealthState::force)
+		g_health[0].force = g_health[1].force = true;
 #ifndef T7_PUBLIC
 	// No Screw recon (2026-10-25): costume_watch_char=800 - record P2's whole player block (0x3670) every frame
 	// with P1's move id, for 3 minutes (frames_p2.bin: per frame u32 n, i32 p1 move, i32 p2 move, block)
@@ -1402,7 +1673,7 @@ void mods_tick(uintptr_t p, int idx, const ghost::Brain *b)
 	{
 		// the height: linked to the distance by default (author: 100% = 0 cm, 120% = +5 cm, linear = 0.25 cm per percent),
 		// or the player's own value when "Adjust camera height independently" is ticked
-		const int pct = b ? b->cfg.mod_camera : 100;
+		const int pct = secret::camera_pct(b ? b->cfg.mod_camera : 100); // S8.9: 200 in the secret boss fight
 		g_cam_pct = pct;
 		g_cam_height = b && b->cfg.mod_camera_height_free ? b->cfg.mod_camera_height * 10 : (pct - 100) * 10 / 4; // mm
 	}
@@ -1411,7 +1682,8 @@ void mods_tick(uintptr_t p, int idx, const ghost::Brain *b)
 		g_bd_pct[idx] = 100, g_ss_pct[idx] = 100;
 		return;
 	}
-	health_tick(p, idx, g_mods.health);
+	health_tick(p, idx, secret::health_pct(idx, g_mods.health)); // v2.0 W6: the secret boss side gets its own health
+	boss::fighter(p, idx); // v2.0 W6: the secret boss's armour, Rage Art rule and K.O. rule (and the dev bench's P2 armour)
 	g_bd_pct[idx] = b ? b->cfg.mod_backdash : 100; // the sliders' values right away (author), not latched
 	g_ss_pct[idx] = b ? b->cfg.mod_sidestep : 100;
 	if (g_mods.no_screw)
@@ -1450,12 +1722,54 @@ void mods_tick(uintptr_t p, int idx, const ghost::Brain *b)
 	}
 }
 
+#include "skins_api.hpp" // v2.0 W7: what the rest asks the special skins (defined in skins.hpp; before warmup.hpp, which asks it too)
 #include "warmup.hpp"
 #include "jukebox_embed.hpp"
+#include "machine_media.hpp" // v2.0: the machine's pictures and sounds in machine_media.pak
 #include "warmup_sound.hpp"
+#include "modes.hpp"        // v2.0 F-MODE / F-SAVE
+#include "savesafe.hpp"     // v2.0 (2026-12-14): the save guard - no save written before it was read; save backups
+#include "offline_menu.hpp" // v2.0 F-MENU: Survival in the Offline sub-menu
+#include "norewards.hpp"    // v2.0 W1 5b: no rewards in Survival
 
 std::atomic<uint32_t> g_decode_calls[3] = {}; // recon: decode_input calls for P1 / P2 / other objects
 std::atomic<uint32_t> g_decode_input[2] = {};  // recon: frames with any held input, per side
+
+// F-GVG: the first Brain's learning paused while two Ghosts fight (its callbacks parked, put back after)
+void gvg_learning(bool on)
+{
+	static void (*learn)(uint32_t, int) = nullptr;
+	static void (*changed)(const ghost::OpponentModel &) = nullptr;
+	static ghost::OpponentModel *(*needed)(ghost::Brain &, int) = nullptr;
+	static bool parked = false;
+	ghost::Brain *b = g_brain;
+	if (!b)
+		return;
+	if (!on && !parked)
+	{
+		learn = b->on_learn, changed = b->on_model_changed, needed = b->on_model_needed;
+		b->on_learn = nullptr, b->on_model_changed = nullptr, b->on_model_needed = nullptr;
+		parked = true;
+	}
+	else if (on && parked)
+	{
+		b->on_learn = learn, b->on_model_changed = changed, b->on_model_needed = needed;
+		parked = false;
+	}
+}
+// worker thread: the second Brain, loaded once (profiles etc. from disk, like the first), learning callbacks cleared
+ghost::Brain *load_brain();
+ghost::Brain *gvg_brain()
+{
+	if (ghost::Brain *b2 = g_brain2)
+		return b2;
+	ghost::Brain *b2 = load_brain();
+	if (b2)
+		b2->on_learn = nullptr, b2->on_model_changed = nullptr, b2->on_model_needed = nullptr;
+	g_brain2 = b2;
+	logf("gvg: second Ghost Brain loaded");
+	return b2;
+}
 
 void __fastcall decode_hook(uintptr_t p, int side, uint32_t held, uint32_t pressed)
 {
@@ -1468,11 +1782,30 @@ void __fastcall decode_hook(uintptr_t p, int side, uint32_t held, uint32_t press
 	if (idx >= 0)
 		mods_tick(p, idx, b);
 	if (idx >= 0)
-		warmup::tick(p, idx);
+		vsgo_cpu_hold(p, idx); // v2.0 task 2: VS Ghost Opponent's CPU side
+	if (idx >= 0)
+		skins::idle_tick(p, idx), warmup::tick(p, idx), skins::scene_tick(p, idx); // the idle first: a warmup starting this frame copies the stance row with it (blends into his idle) // v2.0 W7: a skin's own win pose (Bruce)
 		wsnd::tick(p, idx); // warmup sounds (cues, previews, Insert / Delete)
 	if (idx == 0)
 		gbm::native_tick_guarded(); // HUD sliders, lifebar fade, menu: every frame even without a pad (gbmenu.hpp)
+	if (idx == 0)
+		teamhud::frame(); // v2.0 W3 step 2b: where the HUD's dots are (Team Battle of 6-8)
+	if (idx == 0)
+		lbar::frame(); // v2.0 W7 Step B: the unlock windows of our items
+	if (idx == 0)
+		skins::items_frame(); // v2.0 W7 special skins: their files on / off (online)
+	if (idx == 0)
+		addons::game_frame(); // v2.0 W5 5.5: the fight snapshot + the plugins' game-frame callbacks (nothing without plugins)
+	if (idx == 0 && t7p::rewound()) // with T7 Plus: a loaded Practice savestate - nothing the Ghosts remember of the last seconds is true any more
+	{
+		if (b)
+			b->rewound();
+		if (ghost::Brain *b2 = g_brain2)
+			b2->rewound();
+	}
 	const int ai = b ? ai_side(b->cfg) : -1;
+	if (idx >= 0 && ai < 0 && g_gvg_on.exchange(false))
+		gvg_learning(true), logf("gvg: second Ghost off (left the fight)");
 	if (idx >= 0 && ai < 0 && g_ai_active.exchange(false))
 	{
 		// left the mode (menus, VS, online...): hand the controls back
@@ -1484,9 +1817,38 @@ void __fastcall decode_hook(uintptr_t p, int side, uint32_t held, uint32_t press
 		}
 		logf("ai: off (left %s)", g_ai_mode);
 	}
+	if (idx >= 0)
+		boss::input(idx, held, pressed); // v2.0 W6: her fighter gets no inputs (her own AI rows decide)
 	if (idx == 1 && g_mirror && t7::read_global(t7::kGameMode) == t7::kModePractice)
 		held = g_raw[0][0], pressed = g_raw[0][1];
-	else if (idx >= 0 && idx == ai)
+	else if (idx >= 0 && ai >= 0 && idx == 1 - ai && g_gvg && (g_ai_active || g_vsgo_both) && !boss::owns(idx)) // F-GVG: the human's side is a Ghost too
+	{
+		ghost::Brain *b2 = g_brain2;
+		int32_t ch = -1;
+		t7::rd(p + 0xDC, ch);
+		const bool on = b2 && b2->cfg.enabled && b2->has_profile(ch);
+		static int on_char2 = -1;
+		if (on != g_gvg_on || (on && ch != on_char2))
+		{
+			if (b2)
+				b2->reset();
+			g_gvg_on = on, on_char2 = on ? ch : -1;
+			gvg_learning(!on);
+			logf("gvg: P%d Ghost %s (char %d, profile %s)", idx + 1, on ? "ON" : "off", ch, on ? b2->profile_label(ch).c_str() : "-");
+		}
+		uint32_t h, pr;
+		const uintptr_t blk = t7::newest_block();
+		const uintptr_t opp = base + (idx ? t7::kLiveP1 : t7::kLiveP2);
+		const uintptr_t ring_me = blk ? blk + (idx ? t7::kP2 : 0) : 0, ring_opp = blk ? blk + (idx ? 0 : t7::kP2) : 0;
+		if (on && b2->step(p, opp, ring_me, ring_opp, ch, h, pr))
+		{
+			held = h, pressed = pr;
+			b2->take_adapt_note(); // never logged
+			g_decode_orig(p, side, held, pressed);
+			goto decoded;
+		}
+	}
+	else if (idx >= 0 && idx == ai && !boss::owns(idx)) // (v2.0 W6: never on the secret boss)
 	{
 		int32_t ch = -1;
 		t7::rd(p + 0xDC, ch);
@@ -1541,14 +1903,52 @@ decoded:
 	g_side[idx] = side;
 }
 
+#include "stages_api.hpp" // v2.0 W4 4.7: Custom Slots for the fight code (defined in stages_cs.hpp)
 #include "ghostbattle.hpp"
+#include "mode_secret.hpp" // v2.0 W6 6a: the secret boss trigger in Ghost Battle
 #include "hud.hpp"
+#include "hud_hide.hpp" // v2.0 (2026-12-13): character names over usernames + the Hide options for the lifebar / HUD
 #include "warmup_hud.hpp"
+#include "quitfix.hpp" // closing the window on a result screen no longer hangs (2026-12-17)
 #include "gbmenu.hpp"
+#include "team_hud.hpp" // v2.0 W3 step 2: Team Battle round dots
+#include "norewards_ui.hpp" // v2.0 Survival: the reward popups hidden
+#include "tourney_core.hpp"   // v2.0 W2: Ghost Tournament bracket model
+#include "ghost_players.hpp"  // v2.0 W2: the Ghost Players file
+#include "tourney_screen.hpp" // v2.0 W2: the game's bracket screen
+#include "tourney_avatars.hpp" // v2.0 W2: profile pictures in the bracket
+#include "chests.hpp" // v2.0 F-CHEST: the game's Treasure chest opening on demand
+#include "notices.hpp" // v2.0 W2: a reward with the game's own item notice (money bag)
+#include "mode_tournament.hpp" // v2.0 W2: the Ghost Tournament mode
+#include "mode_secret_result.hpp" // v2.0 W6 6a step 5: the boss fight's result screen (chests)
+#include "tourney_pause.hpp" // v2.0 W2: the tournament fight's pause menu
 #include "gbtext.hpp"
+#include "team_select.hpp" // v2.0 W3 step 3: the Team Battle Character Select (picks + team boxes)
+#include "team_vs.hpp" // v2.0 W3 step 3d: VS Team Battle (the 2P fight chain on VS Battle)
+#include "vs_ghost.hpp" // v2.0 task 2: VS Ghost Opponent (a CPU opponent on VS Battle's flow)
+#include "stages_cs.hpp" // v2.0 W4: Custom Stage Framework (folder scan + settings)
+#include "stage_walls.hpp" // v2.0 task 4: the Ghost's wall map on custom stages (surveyed / read from the stage's files / none)
+#include "addons.hpp" // v2.0 W5: add-on support (the !ADD-ONs folder scan; F1 > Add-Ons)
+#include "gamemsg.hpp" // v2.0 W7: the round messages' movie reloaded while the game runs (lifebar / HUD round messages)
+#include "lifebars.hpp" // v2.0 W7: the unlockable lifebar items (Player Customization > Lifebar; dev: the F1 switcher)
+#include "unlocks.hpp" // v2.0 W7 Step B: the unlock rewards (Ghost Tournament; later the machine)
+#include "secret_stage.hpp" // v2.0 W6 6c: the secret boss fight's stage look
+#include "skins.hpp"        // v2.0 W7: special skins
+#include "secret_sound.hpp" // v2.0 W6 6b sounds: her own sound effects (both builds since Build 1)
+#include "tkm_load.hpp"     // v2.0 W6 Build 1: the moveset file reader (also the dev probe's)
+#include "secret_boss.hpp"  // v2.0 W6 Build 1: the secret boss herself in the real fight
 #ifndef T7_PUBLIC
 #include "menutrace.hpp"
+#include "chars_probe.hpp" // v2.0 W0 S5: extra-character probes (Ctrl+Shift+1 / 2 / 3)
 #endif
+#include "moku_test.hpp"   // v2.0 W7 Mokujin: the copy of another character's moveset every round (both builds since 2026-12-22, once unlocked)
+#include "moku_model.hpp"  // v2.0 W7 Mokujin M2: his model (the set through a preset slot) + his cell's costume rules
+#include "moku_names.hpp"  // v2.0 W7 Mokujin M3: his name (Simple Select, name pictures)
+#include "moku_rank.hpp"   // v2.0 W7 Mokujin: rankless (no rank change / statistics for Jin, no rank shown, no promotion banner)
+#include "moku_voice.hpp"  // v2.0 W7 Mokujin: his voice (his lines in mimicked intros / win poses, announcer call) + portraits (skins.hpp)
+#include "underlay.hpp" // v2.0 W2: drawing under the game's UI (WINNER! artwork behind the chests)
+#include "cohud.hpp" // v2.0 (2026-12-24): F1 > HUD & Screen Modifiers > Draw characters in front of the HUD
+#include "update_check.hpp" // v2.0 task 5: the Update Checker (one anonymous GitHub request per game start)
 #include "overlay.hpp"
 
 bool install_hooks()
@@ -1560,10 +1960,26 @@ bool install_hooks()
 		return false;
 	logf("jukebox: Jukebox Infinity %s %s%s%s", jbx::g_version.c_str(), jbx::g_active ? "on (built in)" : jbx::g_setting_at_start ? "COULD NOT START (t7jukebox log)" : "off (F1)",
 		jbx::g_standalone.empty() ? "" : " - standalone installed too: ", jbx::utf8(jbx::g_standalone).c_str());
+	savesafe::install(); // first of all (2026-12-14): the save guard, both builds
+	lbar::install_early(); // the lifebar items: before the game loads its lists (2026-12-15)
+#ifndef T7_PUBLIC
+	skins::load_cfg(); // v2.0 W7 special skins: the dev switches
+#endif
+	// v2.0 W7 Mokujin (both builds since 2026-12-22; his cell / Simple Select entry only once unlocked, moku::sel::unlocked)
+	gbm::g_game_tick = [] { moku::tick(), moku::model::tick(), moku::voice::tick(); }; // the copy every round + his files on / off (online)
+	warmup::g_char_for = &moku::warmup_char; // the copied character's warmups
+	moku::mis::install(); // the copied character's missiles
+	moku::sel::install(); // his cell on Character Select
+	moku::model::install(); // his model + his cell's costume rules
+	moku::names::install(); // his name in Simple Select + his name pictures
+	moku::rank::install(); // rankless (sets hudhide / norew / sel callbacks)
+	moku::voice::install(); // his voice lines + the intro skip watch
+	gb::g_phase_pre = &moku::phase_pre; // a later round's copy before the game's round reset (the sword fix)
+	skins::install_early(); // the Michelle item: before the game loads its lists
 	auto target = reinterpret_cast<void *>(t7::exe_base() + kDecodeInput);
 	// sanity: expected prologue "mov [rsp+8],rbx; mov [rsp+18h],r8d"
 	static const uint8_t prologue[] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x44, 0x89, 0x44, 0x24, 0x18 };
-	if (std::memcmp(target, prologue, sizeof prologue) != 0)
+	if (coex::cmp(target, prologue, sizeof prologue) != 0)
 	{
 		logf("hook: decode_input prologue mismatch, not hooking");
 		return false;
@@ -1579,8 +1995,26 @@ bool install_hooks()
 	install_root_scale();
 	install_cam_set();
 	wsnd::install();
+	boss::dev_hooks(); // W6 Build 2b: the HUD banner hook (her lose pose holds the player's YOU WIN)
+	bsnd::install(); // W6 6b sounds: the game's volume settings (three SetRTPCValue hooks)
+	offmenu::install();
+	hud::g_invoke_filter = &norew::invoke_filter;
+	norew::install();
+	tourney::install();
 	hud::install();
+	gmsg::install(); // v2.0 W7: round message reload (needs gb's wait hook)
+	lbar::install(); // v2.0 W7: the unlockable lifebar items (both builds since the end of Step B, 2026-12-14)
+	skins::install(); // v2.0 W7 special skins (both builds since step 7, 2026-12-17)
+	cohud::load(); // v2.0 (2026-12-24): Draw characters in front of the HUD (the hooks come with the first Present)
+	hudhide::install(); // v2.0 (2026-12-13): F1 > HUD & Screen Modifiers > character names, Hide Ranks / Title Plates / Account Icons / Win Counter
 	gbm::install();
+	teamhud::install(); // v2.0 W3: Team Battle round dots
+	teamsel::install(); // v2.0 W3 step 3: Team Battle Character Select
+	teamvs::install(); // v2.0 W3 step 3d: VS Team Battle
+	vsgo::install(); // v2.0 task 2: VS Ghost Opponent
+	teamsel::g_on_vs_teams = &teamvs::begin;
+	teamsel::g_on_stage_confirmed = &teamvs::on_stage_confirmed;
+	teamsel::g_on_plain_select = [] { teamvs::end_if_running("an ordinary Character Select"); };
 #ifndef T7_PUBLIC
 	mtrace::install();
 #endif
@@ -1862,24 +2296,48 @@ DWORD WINAPI worker(void *)
 	if (t7::exe_stamp() != t7::kExeStamp)
 	{
 		logf("unsupported game build (expected 0x%08X); staying inert", t7::kExeStamp);
-		warn_user(L"T7 Ghost AI is not active: this TEKKEN 7 version is not supported.\n\n"
+		warn_user(L"T7 Single Player Expansion is not active: this TEKKEN 7 version is not supported.\n\n"
 			L"The mod needs the latest Steam version of TEKKEN 7. Update the game through Steam "
 			L"(or right-click TEKKEN 7 > Properties > Installed Files > Verify integrity of game files).\n\n"
 			L"The game itself runs normally; the mod stays switched off.");
 		return 0;
+	}
+	if (g_spe_off)
+	{
+		logf("Single Player Expansion is switched OFF (F1 / ini [expansion] enabled = 0): only the F1 panel starts - no game hooks, "
+			"modes, custom stages, Jukebox, add-ons, Update Checker or save guard");
+		g_brain = load_brain(); // the panel shows the saved settings (files only, no hooks)
+		if (const MH_STATUS mh = MH_Initialize(); mh == MH_OK || mh == MH_ERROR_ALREADY_INITIALIZED)
+			overlay_install();
+		for (;;)
+			overlay_tick(), Sleep(15);
 	}
 	harvesters_init(); // idle unless the player switches a harvester on (F1 > Data Harvesters)
 #ifdef T7_PUBLIC
 	// public build: the AI and its learning, plus the opt-in data harvesters (off by default; their own name key,
 	// Win64/t7GhostDataRecorder_private) - no dev recorders, traces, surveys, status file or dev hotkeys
 	g_brain = load_brain();
+	t7p::before_hooks(); // v2.0 (2026-12-24): a launcher's own mod (T7 Plus) places its hooks first - coexist.hpp
 	install_hooks();
+	t7p::install_result_stubs();
+	csf::start_scan(); // v2.0 W4: Custom Stage Framework folder scan (background)
+	swall::install(); // v2.0 task 4: wall maps of custom stages
+	upd::start(); // v2.0 task 5: the Update Checker (background, once)
+	addons::g_lang_code = [] { return gbm::lang_code(); }; // v2.0 W5 5.10: text_<language>.txt files follow the game's language
+	addons::start_scan(); // v2.0 W5: the !ADD-ONs folder scan (background)
 	overlay_install();
+	underlay::install(); // v2.0 W2: the WINNER! artwork under the game's UI
+	tpause::install(); // v2.0 W2: the tournament fight's pause menu
 	for (;;)
 	{
+		if (g_gvg_load_req.exchange(false))
+			gvg_brain();
+		swall::tick(); // v2.0 task 4: the wall map of the fight's stage (decided / built in the background)
 		if (hotkey(VK_F9))
 			g_brain = load_brain(), load_menu_key(); // old brain intentionally leaked: the game thread may still hold it
 		overlay_tick();
+		csf::tick(); // v2.0 W4: Custom Stage Framework (who is active)
+		t7p::tick(g_vsgo_cpu.load() >= 0 || teamvs::live()); // T7 Plus: no Rematch - Random Stage button in our VS modes
 		gbt::tick(); // "GHOST BATTLE" in the menus
 		wsnd::gm_tick();
 		Sleep(15);
@@ -1888,23 +2346,51 @@ DWORD WINAPI worker(void *)
 	if (!names::load_key(g_dir))
 		logf("names: could not create/load key; name hashes disabled");
 	g_brain = load_brain();
+	t7p::before_hooks(); // v2.0 (2026-12-24): a launcher's own mod (T7 Plus) places its hooks first - coexist.hpp
 	install_hooks();
+	t7p::install_result_stubs();
+	csf::start_scan(); // v2.0 W4: Custom Stage Framework folder scan (background)
+	swall::install(); // v2.0 task 4: wall maps of custom stages
+	upd::start(); // v2.0 task 5: the Update Checker (background, once)
+	addons::g_lang_code = [] { return gbm::lang_code(); }; // v2.0 W5 5.10: text_<language>.txt files follow the game's language
+	addons::start_scan(); // v2.0 W5: the !ADD-ONs folder scan (background)
 	overlay_install();
+	underlay::install(); // v2.0 W2: the WINNER! artwork under the game's UI
+	tpause::install(); // v2.0 W2: the tournament fight's pause menu
 	ULONGLONG next_status = 0;
 	for (;;)
 	{
+		if (g_gvg_load_req.exchange(false))
+			gvg_brain();
+		swall::tick(); // v2.0 task 4: the wall map of the fight's stage (decided / built in the background)
 		if (hotkey(VK_F6)) g_rec.toggle();
 		if (hotkey(VK_F12) || g_combo_toggle.exchange(false)) g_rec.toggle_combo();
 		if (hotkey(VK_F5)) dump_players();
 		if (hotkey(VK_F4)) gbt::in_background([] { gbt::report(); });
 		if (hotkey(VK_F3)) gbt::in_background([] { gbt::rename(); });
+		csf::tick(); // v2.0 W4: Custom Stage Framework (who is active)
+		t7p::tick(g_vsgo_cpu.load() >= 0 || teamvs::live()); // T7 Plus: no Rematch - Random Stage button in our VS modes
 		gbt::tick();
 		mode_tick();
 		if (hotkey(VK_F7)) g_tracer.toggle();
 #ifndef T7_PUBLIC
 		if (hotkey(VK_F8)) g_tracer.mark(), mtrace::mark();
 		if (hotkey(VK_F2)) mtrace::toggle();
+		mtrace::drain_sounds(); // W3 recon: sound event names into the menutrace file
 		if (hotkey(VK_END)) gbm::g_ss_req = true, logf("ss test: requested (Ctrl+End)");
+		{ // F-GVG dev test (Ctrl+Shift+G): your P1 character is played by its Ghost too (two Ghosts fight)
+			static bool was = false;
+			const bool down = game_focused() && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState('G') & 0x8000);
+			if (down && !was)
+			{
+				if (!g_gvg)
+					gvg_brain();
+				g_gvg = !g_gvg;
+				logf("gvg: DEV Ctrl+Shift+G - Ghost vs Ghost %s", g_gvg ? "ON" : "OFF");
+			}
+			was = down;
+		}
+		cprobe::tick(); // v2.0 W0 S5 probes A / B / C (dev only)
 		// dialog_watch_tick(); // done (2026-10-19): readers found; the getter hooks in menutrace.hpp log the owners
 #endif
 		g_tracer.tick();
@@ -1913,7 +2399,7 @@ DWORD WINAPI worker(void *)
 			gb::slotwatch::costume_watch_tick(wb->cfg.gb_costume_watch_char);
 		gb::slotwatch::tick();
 		gb::simple_select_tick();
-#endif
+	#endif
 		if (hotkey(VK_F10)) toggle_watch();
 		if (hotkey(VK_F9))
 			g_brain = load_brain(), load_menu_key(); // old brain intentionally leaked: the game thread may still hold it
@@ -1961,12 +2447,42 @@ BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID)
 			loader::message(loader::kOldVersionDll);
 			return TRUE;
 		}
+#ifdef T7_TESTER
+		if (!tester::check()) // an altered testers' build stays switched off
+		{
+			loader::message(L"This copy of the mod was altered and stays switched off.");
+			return TRUE;
+		}
+#endif
 		wchar_t path[MAX_PATH];
 		GetModuleFileNameW(mod, path, MAX_PATH);
 		g_dir = path;
 		g_dir = g_dir.substr(0, g_dir.find_last_of(L"\\/") + 1) + L"t7ghost\\";
 		CreateDirectoryW(g_dir.c_str(), nullptr);
 		g_log = _wfsopen((g_dir + L"t7ghost.log").c_str(), L"ab", _SH_DENYWR);
+#ifdef T7_TESTER
+		tester::install_crash_log();
+#endif
+		// 2026-12-25: the master switch - off = none of the early hooks below (T7 Plus side by side, the Jukebox)
+		g_spe_setting = GetPrivateProfileIntW(L"expansion", L"enabled", 1, (g_dir + L"t7ghost.ini").c_str()) != 0;
+		g_spe_off = !g_spe_setting.load();
+		if (g_spe_off)
+		{
+			CloseHandle(CreateThread(nullptr, 0, worker, nullptr, 0, nullptr));
+			return TRUE;
+		}
+		// v2.0 (2026-12-24) T7 Plus side by side: its settings read is answered from here on; which thread this is tells
+		// later whether a launcher started the game suspended (coexist.hpp); the Jukebox code's hooks go through coexist too
+		coex::g_attach_tid = GetCurrentThreadId();
+		t7p::install_early();
+		static const jb::HostHooks jb_hooks = {
+			[](void *t, void *d, void **o) { return int(coex::create(t, d, o)); },
+			[](void *t) { return int(coex::enable(t)); },
+			[](const void *c, const void *w, size_t n) { return coex::cmp(c, w, n); },
+			[](void *ra) { return coex::caller(ra); },
+			[] { t7p::before_hooks(); },
+		};
+		jb::embed_host_hooks(&jb_hooks);
 		// Jukebox Infinity (v1.4 item 12): its music hooks go in now, before any other DLL's startup thread runs
 		jbx::install(mod, g_dir + L"t7ghost.ini");
 		CloseHandle(CreateThread(nullptr, 0, worker, nullptr, 0, nullptr));
