@@ -9,7 +9,7 @@ defaults below are written (release template).
 import configparser
 import sys
 
-VERSION = "1.4a"  # keep in step with T7_VERSION_STR in src/main.cpp (letter = new ghost data, number = new features)
+VERSION = "2.0a"  # keep in step with T7_VERSION_STR in src/main.cpp (letter = new ghost data, number = new features)
 DOWNLOAD = "https://github.com/NobodyCatchMe-AZ92/T7-Ghost-AI"
 
 # (key, default, explanation)
@@ -19,6 +19,7 @@ AI = [
     ("treasure_battle", "1", "1 = also in Treasure Battle (characters without a profile keep the game's CPU)"),
     ("ai_preset", "3", "Ghost AI Preset: 0 = Custom Settings (the values below), 1 = Basic, 2 = Medium Challenge, 3 = Challenging, 4 = Very Challenging, 5 = Unfair. A preset overrides the values below (they are kept for Custom Settings)."),
     ("ai_preset_list", "2", "(internal: the preset numbering above - leave it at 2)"),
+    ("ai_preset_addon", "", "The name of a Ghost AI preset from an add-on (F1 > Add-Ons > Ghost AI Presets), when one is chosen; empty = none. While it is set, ai_preset stays 3: what the mod falls back to when that add-on is removed."),
     ("reaction_frames", "14", "frames before the AI reacts to what you do (60 = 1 second). 13-15 = strong human"),
     ("input_read_chance", "0", '0-100: chance per move that the AI "reads" your move instantly (cheat). 0 = fair'),
     ("punish_proficiency", "50", "0-100: Punishment Proficiency. 0 = the player's own punishers and timing; 1-100 = chance that a punish "
@@ -31,15 +32,16 @@ AI = [
     ("throw_break_chance", "0", "throw breaks: 0 = each player's own break rate from the replays (most ~5-15%), 1 = never, 2-100 = % chance (100 = always)"),
     ("wall_awareness", "1", "1 = on, 0 = off. Tick to let the location of nearby walls influence the Ghost's behaviors. Ghosts will sidestep away from walls, defend near corners, pressure you against walls."),
     ("timer_awareness", "1", "1 = on, 0 = off. Tick to let the round timer influence the Ghost's behaviors: in the last 9 seconds of a round, a Ghost behind on life pressures you (quick strikes, lows, throws, moves that are plus on block); a Ghost ahead on life holds its lead (backdashes, guards, attacks far less). Wall awareness comes first."),
+    ("taunts", "1", "1 = on, 0 = off. The Ghosts taunt now and then, as their players did (some characters only)."),
 ]
 PROFILES_NOTE = ("; per character id: c21=merged (default: all recorded players as one),\n"
                  "; c21=hybrid (best player's style, other players fill gaps + share punishes/combos), or c21=Katarina-P01 (that player only)")
 UI = [
     ("menu_key", "F1", "key that opens/closes the in-game settings panel: F1-F24, Insert, Home, End, Delete, PageUp, PageDown, Pause, a letter, a digit, Numpad0-9...; "
                        "Ctrl+ / Shift+ / Alt+ in front for a combination (e.g. Ctrl+F1). Also changeable in the menu itself (Menu key: Change, at the bottom);"),
-    ("warmup_test_keys", "0", "1 = on, 0 = off (default). Testing Hotkeys: F5 / F6 / F7 / F8 play P1's Round 1 / Down / Up / Final Round warmup (Shift = P2). Offline battles only."),
-    ("warmup_sound_keys", "0", "1 = on, 0 = off (default). Testing Hotkeys: Insert / Shift+Insert place the sound picked in F1 at P1's / P2's current warmup frame (warmup\\sounds.txt), Delete / Shift+Delete remove the last one placed. Offline battles only."),
-    ("pose_tools", "0", "1 = on, 0 = off (default). Testing Hotkeys: records intros / win poses (pose_moves.txt); F9 / F10 / F11 preview them, F12 exports pose_export.txt as warmups. Offline battles only."),
+    ("warmup_test_keys", "0", "1 = on, 0 = off (default). Debug Settings: F5 / F6 / F7 / F8 play P1's Round 1 / Down / Up / Final Round warmup (Shift = P2). Offline battles only."),
+    ("warmup_sound_keys", "0", "1 = on, 0 = off (default). Debug Settings: Insert / Shift+Insert place the sound picked in F1 at P1's / P2's current warmup frame (warmup\\sounds.txt), Delete / Shift+Delete remove the last one placed. Offline battles only."),
+    ("pose_tools", "0", "1 = on, 0 = off (default). Debug Settings: records intros / win poses (pose_moves.txt); F9 / F10 / F11 preview them, F12 exports pose_export.txt as warmups. Offline battles only."),
 ]
 MODS = [
     ("no_rage", "0", "1 = on, 0 = off. No Rage: nobody gets rage (no rage damage boost, Rage Arts or Rage Drives). Offline battles only, takes effect immediately."),
@@ -63,6 +65,12 @@ MODS = [
     ("warmup_camera", "1", "1 = on, 0 = off. Warmup Cinematic Angles: Round 1 opens with a forward dolly instead of the overhead swoop, later rounds pick one of several camera shots (warmup\\camera_shots.txt) or the game's own; the lifebars and P1 / P2 markers fade in (warmup\\tuning.txt). Every game mode, online too (only your screen changes)."),
     ("warmup_cam_curve", "6", "Warmup Cinematic Angles' Round 1 dolly pacing: 3, 4, 5 or 6 (default; 5 plus the Camera Distance scaling)."),
     ("hide_markers", "0", "1 = hide, 0 = the game's normal markers. Hide P1/P2 Marker HUD: the P1 / P2 / YOU / CPU markers over the fighters at the start of each round. Every game mode, online too (only your screen changes)."),
+    ("character_names", "0", "1 = on, 0 = off (default). Force Character Names over Usernames: each lifebar shows the character's own name (the game's name picture) instead of the username (rank, title plate and account icon follow their own Hide options). Every game mode, online too (only your screen changes); switches at once, also mid-fight."),
+    ("hide_ranks", "0", "1 = on, 0 = off (default). Hide Ranks: no player ranks on the lifebar HUD. Every game mode, online too (only your screen changes); switches at once, also mid-fight."),
+    ("hide_titles", "0", "1 = on, 0 = off (default). Hide Title Plates: no player title plates on the lifebar HUD. Every game mode, online too (only your screen changes); switches at once, also mid-fight."),
+    ("hide_account_icons", "0", "1 = on, 0 = off (default). Hide Account Icons: no account icons (e.g. Steam) on the lifebar HUD. Every game mode, online too (only your screen changes); switches at once, also mid-fight."),
+    ("characters_over_hud", "0", "1 = on, 0 = off (default). Draw Characters in front of the HUD (F1 > HUD & Screen Modifiers): the fighters are drawn in front of the lifebar HUD (lifebars, rage, gauges, names), as in Tekken 8; the round messages, the pause menu and the result screens stay in front of them. Every game mode, online too (only your screen changes); switches at once."),
+    ("hide_win_counter", "0", "1 = on, 0 = off (default). Hide Win Counter: no \"Wins\" win-streak counters at the bottom left / right of the screen. Every game mode, online too (only your screen changes); switches at once, also mid-fight."),
 ]
 GB = [
     ("enabled", "1", "1 = on, 0 = off. Converts Treasure Battle into Ghost Battle - round counts affected by your Game Options, Random Stages every new match, and more."),
@@ -80,15 +88,62 @@ GB = [
     ("rename", "1", "1 = on, 0 = off. The main menu calls the mode GHOST BATTLE instead of TREASURE BATTLE."),
     ("hide_chests", "1", "1 = on, 0 = off. No treasure chest icons on the match HUD (the results screen still shows your rewards)."),
     ("skip_chest_opening", "1", "1 = on, 0 = off. Skips the treasure chest opening animation on the results screen. The windows showing what you unlocked still appear."),
+    ("skip_unlock_popups", "0", "1 = on, 0 = off. Skips the windows that show what you unlocked (customization items, money bags). You still get everything - only the windows are not shown."),
+    ("unranked", "0", "1 = on, 0 = off. Unranked battles: disables the ranking system in Ghost Battle mode matches."),
     ("random_player", "0", "1 = on, 0 = off. Tick to make it so every opponent you encounter is only based on ONE ghost profile. Ticking this option makes the opponents you encounter less intelligent overall, but more unique in playstyle (e.g. you may encounter two Paul opponents who play very differently). Recommended is unticked/disabled."),
 ]
 JUKEBOX = [
     ("enabled", "1", "1 = on, 0 = off. Enable Jukebox Infinity: customize the music with a Jukebox mode on the main menu; custom mp3, wav and wem files go into the Jukebox Songs folder next to the game exe (settings: T7Jukebox.ini there). Applies from the next game start."),
 ]
+EXPANSION = [
+    ("enabled", "1", "1 = on (default), 0 = off. Single Player Expansion Enabled (F1, the last row): 0 = from the next game start nothing of the mod runs (Ghost AI, game modes, custom stages, Jukebox, add-ons ...) except the F1 panel, to switch it back on."),
+]
+TOURNAMENT = [
+    ("type", "0", "Ghost Tournament (options window): 0 = Single elimination (one loss and you are out), 1 = Double elimination (a second chance in the losers' bracket)."),
+    ("simultaneous", "1", "1 = on, 0 = off. Simultaneous Battles: the Ghost Player matches of the same round are played at the same time as yours (0 = they are fought one by one, Ghost vs Ghost, for you to watch)."),
+    ("ghosts", "7", "How many Ghost Players enter the tournament with you: 3-7."),
+]
+SAVES = [
+    ("backups", "1", "1 = on, 0 = off. Enable Save Backups: each time the game reads your save files, the mod copies them into t7ghost\\save_backups (only when they changed; your profile: the last 10, your customizations: the last 2 of each). While you play, your profile is also copied the first time the game saves it after 20 minutes have passed since its last copy (save_backups\\<account>\\during_play: the last 5). The copies already made stay when this is off. The game is never allowed to write a save file before it read it."),
+]
+UPDATES = [
+    ("check", "1", "1 = on, 0 = off. Check for updates: once per game start the mod asks GitHub whether a newer release of T7 Single Player Expansion exists (one anonymous HTTPS request; nothing about you or your game is sent) and shows the answer at the top of the F1 panel. 0 = no request is made and the line is hidden."),
+]
+T7PLUS = [
+    ("full_main_menu", "1", "1 = on (default), 0 = off. Only used when T7 Plus runs next to this mod (F1 > Debug Settings shows the row then): its Clean Main Menu removes the main menu's Offline entry, the home of this mod's modes. 1 = the mod answers T7 Plus that Clean Main Menu is off (T7 Plus's settings file is not changed); 0 = T7 Plus's own setting counts. From the next game start."),
+]
 RECORDERS = [
     ("mode", "0", "Data Recorders (F1 > Data Volunteering): 0 = off (default), 1 = LIVE Match Data Recorder, 2 = Replay Data Recorder. See README_Data_Recorders.txt."),
 ]
 SCAN_NOTE = "; dev tool region: data = exe .data section, state = newest fight-state block"
+
+
+# Sections the mod writes by itself while it runs: their keys are FILE NAMES (stage mods, add-ons), which may hold
+# characters configparser would trip over, so --from copies their lines as text.
+#   [custom_stages]  how each stage mod is used (Custom Stage Framework)
+#   [addons]         which add-ons are ticked           [addons_off]  add-ons the mod switched off after a crash
+#   [addons_warmups] the two checkboxes of each add-on warmup animation (0 = off, 1 = in the pool, 2 = this one only)
+KEEP_SECTIONS = ("custom_stages", "addons", "addons_off", "addons_warmups")
+
+
+def keep_sections(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8-sig", errors="replace")
+    found = {}
+    cur = None
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            name = s[1:-1].strip().lower()
+            cur = found.setdefault(name, []) if name in KEEP_SECTIONS else None
+        elif cur is not None and s:
+            cur.append(line.rstrip())
+    out = []
+    for name in KEEP_SECTIONS:
+        if found.get(name):
+            out += ["", f"[{name}]"] + found[name] + [""]
+    return out
 
 
 def main():
@@ -99,7 +154,14 @@ def main():
     mod_vals = {k: d for k, d, _ in MODS}
     jb_vals = {k: d for k, d, _ in JUKEBOX}
     rec_vals = {k: d for k, d, _ in RECORDERS}
+    exp_vals = {k: d for k, d, _ in EXPANSION}
+    tour_vals = {k: d for k, d, _ in TOURNAMENT}
+    sav_vals = {k: d for k, d, _ in SAVES}
+    upd_vals = {k: d for k, d, _ in UPDATES}
+    t7p_vals = {k: d for k, d, _ in T7PLUS}
+    kept = []  # sections the MOD writes itself, carried over as they are (v2.0)
     if "--from" in sys.argv:
+        kept = keep_sections(sys.argv[sys.argv.index("--from") + 1])
         cp = configparser.ConfigParser(inline_comment_prefixes=(";",), strict=False)
         cp.optionxform = str
         cp.read(sys.argv[sys.argv.index("--from") + 1], encoding="utf-8-sig")  # tolerate a BOM
@@ -135,7 +197,9 @@ def main():
                     mod_vals[k] = cp["modifiers"][k]
             if "warmup_hide_markers" in cp["modifiers"] and "hide_markers" not in cp["modifiers"]:  # old name (until 2026-11-16)
                 mod_vals["hide_markers"] = cp["modifiers"]["warmup_hide_markers"]
-        for sec, table, got in (("jukebox", JUKEBOX, jb_vals), ("harvesters", RECORDERS, rec_vals)):
+        for sec, table, got in (("jukebox", JUKEBOX, jb_vals), ("harvesters", RECORDERS, rec_vals), ("expansion", EXPANSION, exp_vals),
+                               ("ghost_tournament", TOURNAMENT, tour_vals), ("saves", SAVES, sav_vals), ("updates", UPDATES, upd_vals),
+                               ("t7plus", T7PLUS, t7p_vals)):
             if cp.has_section(sec):
                 for k, _, _ in table:
                     if k in cp[sec]:
@@ -144,9 +208,12 @@ def main():
             profiles = [f"{k}={v}" for k, v in cp["profiles"].items()]
         if cp.has_section("scan"):
             region = cp["scan"].get("region", region)
-    lines = [f";T7 GHOST AI MOD - VERSION {VERSION}",
+    lines = [f";T7 SINGLE PLAYER EXPANSION - VERSION {VERSION}",
              f";CHECK FOR UPDATES: the GitHub page {DOWNLOAD} or tekkenmods.com",
-             "", "[ai]"]
+             "", "[expansion]"]
+    for k, _, note in EXPANSION:
+        lines += [f"{k}={exp_vals[k]}", f"; {note}", "", ""]
+    lines += ["", "[ai]"]
     for k, _, note in AI:
         lines += [f"{k}={vals[k]}", f"; {note}", "", ""]
     lines += ["", "[ui]"]
@@ -158,13 +225,21 @@ def main():
     lines += ["", "[modifiers]"]
     for k, _, note in MODS:
         lines += [f"{k}={mod_vals[k]}", f"; {note}", "", ""]
+    lines += ["", "[ghost_tournament]"]
+    for k, _, note in TOURNAMENT:
+        lines += [f"{k}={tour_vals[k]}", f"; {note}", "", ""]
     lines += ["", "[jukebox]"]
     for k, _, note in JUKEBOX:
         lines += [f"{k}={jb_vals[k]}", f"; {note}", "", ""]
     lines += ["", "[harvesters]"]
     for k, _, note in RECORDERS:
         lines += [f"{k}={rec_vals[k]}", f"; {note}", "", ""]
+    for sec, table, got in (("saves", SAVES, sav_vals), ("updates", UPDATES, upd_vals), ("t7plus", T7PLUS, t7p_vals)):
+        lines += ["", f"[{sec}]"]
+        for k, _, note in table:
+            lines += [f"{k}={got[k]}", f"; {note}", "", ""]
     lines += ["", "[profiles]", PROFILES_NOTE] + profiles + ["", "", "", "[scan]", SCAN_NOTE, f"region={region}", ""]
+    lines += kept
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines))
     print(f"wrote {out}")
