@@ -1,0 +1,4 @@
+# Wall ender (analysis/wall_enders.py): inputs from the first move after the splat (the Ghost starts it as soon as it can act).
+# f+3, 1, ub+4 - splat by f+2, 25 dmg (combo_20261122_121929.jsonl @60)
+char 46
+ender 94 25 | 8:3,4104:5,8:1,0:1,8:1,0:1,16384:5,0:42,1:1,5:2,8197:8,5:2,0:22 | 26:11,47:15,84:25 | f+3, 1, ub+4

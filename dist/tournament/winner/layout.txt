@@ -1,0 +1,23 @@
+; T7 Single Player Expansion - Ghost Tournament WINNER! screen layout (v2.0)
+;
+; Where the player's name, the WINS / LOSSES line and the TOURNAMENTS WON line are drawn on the WINNER! artwork (<Character>.png in this folder).
+; Positions are pixels in the 1920 x 1080 artwork (0,0 = top left), the CENTRE of the text by default.
+;   *_x, *_y      position          *_size    text height in pixels
+;   *_align       center or left (left: x is the text's left edge)
+;   *_colour      RRGGBB hex, e.g. FFFFFF white, FFD700 gold
+; Lines starting with ; are comments. Missing keys keep their default.
+
+name_x = 960
+name_y = 895
+name_size = 72
+name_align = center
+name_colour = FFFFFF
+
+stats_x = 960
+stats_y = 960
+stats_size = 48
+stats_align = center
+stats_colour = FFFFFF
+
+; TOURNAMENTS WON line: under WINS / LOSSES, same x / size / align / colour as the stats line
+tournaments_y = 1018

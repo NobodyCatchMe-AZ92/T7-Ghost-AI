@@ -1,0 +1,285 @@
+; T7 Single Player Expansion - Ghost Tournament: the Ghost Players (v2.0)
+;
+; Every character with Ghost data has one Ghost Player in the Ghost Tournament: a fixed username and a few chat lines
+; the mod posts in the tournament lobby's chat box. One block per character; the block name is the character's
+; Ghost profile name (the part before "-P" in t7ghost\profiles, e.g. DevilJin, LuckyChloe, Jack-7).
+;
+;   name  = the username shown in the bracket and the chat box (empty = the character's name)
+;   enter = said when the lobby fills up, before the tournament starts
+;   win   = said after winning a match
+;   lose  = said after losing a match
+;
+; A key can be written several times - one of its lines is picked at random each time. A key with no lines
+; = the Ghost Player says nothing at that moment. Lines starting with ; are comments.
+; Each moment has a 20% chance of a line at all (otherwise the Ghost Player stays quiet), so the chat stays fresh.
+; Edit a block to change that Ghost Player's username or lines.
+
+[Paul]
+name = Deathfist Master
+enter =
+win = AUUUUUURGHHHHH!!!!
+lose = That's BS!!!
+
+[Akuma]
+name = Awais Honey
+enter =
+win = GG
+lose = I'll win next time!
+
+[Alisa]
+name = Chanel
+enter =
+win = Thank you, spirits...
+lose = Nooooo!!!
+
+[ArmorKing]
+name = AKBiggestFan4210
+enter =
+win = Man, I'm good.
+lose = Man, I suck.
+
+[Asuka]
+name = Fergus2k8
+enter =
+win = ggs
+lose = why is asuka so weak in this game
+
+[Bryan]
+name = Knee
+enter =
+win = You are a scrup.
+lose = . . .
+
+[Claudio]
+name = Mulgold
+enter =
+win = Osserva!!
+lose = Trash game
+
+[DevilJin]
+name = Qudans
+enter =
+win = Great game. Thank you!
+lose = Congratulations!
+
+[Dragunov]
+name = TeamYAMASA | Nobi
+enter =
+win = Thanks!
+lose = Good one!
+
+[Eddy]
+name = Spero Gin
+enter =
+win = Good game!
+lose = I need to lab more...
+
+[Eliza]
+name = Suiken
+enter =
+win = You don't like 2Ds?? Hold this dark wave mthafka!!!!
+lose = You only won because I couldn't afford Lei...
+
+[Feng]
+name = TeamYAMASA | Yuu
+enter =
+win = Hell yeah!
+lose = Nice one
+
+[Ganryu]
+name = Rickstah
+enter =
+win = Ya like my sumo?!?
+lose = This is rigged, man!! GGs, I guess...
+
+[Gigas]
+name = KingJae
+enter =
+win = CLIP DAT!!!
+lose = I don't know why I played like that mandem
+
+[Heihachi]
+name = JDCR
+enter =
+win = How did you lose? I didn't press anything KKKKKKK
+lose = Ok; I'll download you later.
+
+[Hwoarang]
+name = nkt_dreamer
+enter =
+win = Alright!!
+lose = Good one!
+
+[Jack-7]
+name = Saint
+enter =
+win = ha! ha! ha! ha! ha!
+lose = feiwohfqweiodjqwidjpoj!!!!
+
+[Jin]
+name = CherryBerryMango
+enter =
+win = Pitiful.
+lose = I knew I should have picked Noctis...
+
+[Josie]
+name = Kagemaru
+enter =
+win = Man, that was close!
+lose = Looks like I need to practice a little more
+
+[Julia]
+name = Mikio
+enter =
+win = Gotcha!
+lose = good game
+
+[Katarina]
+name = Ghirlanda
+enter =
+win = Not bad for a family man, huh?
+lose = And they say Katarina is top 5?? xD
+
+[Kazumi]
+name = TeamYAMASA | Take
+enter =
+win = I need to keep up this energy!
+lose = I wasn't precise enough...
+
+[Kazuya]
+name = TheMainManSWE
+enter =
+win = masku.
+lose = So... Knee is right about me after all...
+
+[King]
+name = Lil Majin
+enter =
+win = .... ;)
+lose = Great match.
+
+[Kuma]
+name = Harada_TEKKEN
+enter =
+win = Tekken is 3. And so are you!!
+lose = Shut up! Shut up and sit the hell down!!!
+
+[Lars]
+name = Not-Knee
+enter =
+win = Wow. I guess this character isn't so bad?
+lose = Lars is trash.
+
+[Law]
+name = Rip
+enter =
+win = R! I! P!!!!!
+lose = Booooooooooom :(
+
+[Lee]
+name = FightingGM
+enter =
+win = why was that match kinda fire tho?
+lose = thats OD
+
+[Lei]
+name = Furumizu
+enter =
+win = HOWAAAAAAAAAAA!!!
+lose = howaaaaaaaaaaa :(
+
+[Leo]
+name = AyoRichie
+enter =
+win = Gg
+lose = Bruv. That was cold. 
+
+[Lili]
+name = Chikurin
+enter =
+win = U mad?
+lose = Hey! My stick wasn't working!! Cut it out!!
+
+[LuckyChloe]
+name = JEonDDing
+enter =
+win = Gg. KKKKK
+lose = That was tough!
+
+[Marduk]
+name = Joey Fury
+enter =
+win = Nice try!
+lose = Uh... Nice try.
+
+[Miguel]
+name = Sephi Black
+enter =
+win = Do it again!
+lose = Man. I wish this character had a baseball bat.
+
+[Negan]
+name = JDM
+enter =
+win = It's over!
+lose = Gawd dam!
+
+[Noctis]
+name = PhiDX
+enter =
+win = I'll post you on YouTube, loser!
+lose = Ouch...!
+
+[Shaheen]
+name = LowHigh
+enter =
+win = Solid play goes a long way.
+lose = You were a great opponent.
+
+[Steve]
+name = NIN
+enter =
+win = Wanna try me guv??
+lose = Ohhhhhhhh nooooooo!!!
+
+[Xiaoyu]
+name = Tanukana
+enter =
+win = Learn how to block!!
+lose = The bad luck from that "short thing" still follows me huh :(
+
+[Yoshimitsu]
+name = Eyemusician
+enter =
+win = Ho! Ho! Ho!
+lose = i'll get you
+
+[Zafina]
+name = Arslan Ash
+enter =
+win = Good game!
+lose = Ah, man :(
+
+[Nina]
+name = OnlyPractice
+enter =
+win = It's just business ;)
+lose = It... can't be!!
+
+[Anna]
+name = HoochieMama
+enter =
+win = Cat got your tongue?
+lose = Oh, dear...
+
+[Leroy]
+name = Doujin
+enter =
+win = You're done!
+lose = I don't believe it...
+
+[Geese]
+name = Meo-IL
+enter =
+win = Predictable!!
+lose = That was BS!!!
