@@ -169,7 +169,13 @@ int scene_of(const char *sel)
 	if (starts(sel, "stg"))
 	{
 		int st = rd<int32_t>(kStageId);
-		return st == kWarmupStage || starts(sel, "stg22_grid") ? int(kWarmup) : st;
+		if (st == kWarmupStage || starts(sel, "stg22_grid"))
+			return kWarmup;
+		// a host's custom stage (T7 Ghost AI's Custom Stage Framework, 2026-12-05): the fight is set up as a game stage or
+		// under an id of the host's own - the host says which custom stage it is (embed_custom_current)
+		if (const int cn = g_custom_now.load(); is_custom(cn))
+			return cn;
+		return st;
 	}
 	if (starts(sel, "CharaCustomize"))
 		return kCustomization;
@@ -291,7 +297,7 @@ const Assign *cur_assign(int pl, int scene)
 	{
 		const int k = pick_set(*ss);
 		if (ss->sel != 0 || k != 0)
-			logf("song set: %s plays %s%s", narrow(stage_name(scene) ? stage_name(scene) : L"?").c_str(), narrow(set_name(k)).c_str(),
+			logf("song set: %s plays %s%s", narrow(scene_label(scene)).c_str(), narrow(set_name(k)).c_str(),
 			     ss->sel == kSetRandom ? " (Random Set)" : ss->sel != k ? " (the selected set is unassigned)" : "");
 		const Assign eff = ss->effective(k);
 		const Assign *a = &eff;
@@ -324,6 +330,10 @@ PlayBgmFn g_play_orig = nullptr;
 
 void *g_menu_mgr = nullptr, *g_menu_actor = nullptr; // last main menu / character select music request (editor audio)
 constexpr int kBgmMainMenu = 447, kBgmCharaSelect = 448;
+// the music state last requested from the game = the one Wwise plays now (T7 Single Player Expansion 2026-12-25: a host's
+// carrier must differ from it, or the request changes nothing - see embed_host_song)
+std::atomic<int> g_state_now{ -1 };
+void play_state(void *mgr, void *actor, int id) { g_state_now = id; g_play_orig(mgr, actor, id); }
 
 void ext_premute(const std::wstring &rel); // below: silence Wwise music before an mp3 / wav song's request
 void apply_song_volume(int pct);            // below
@@ -389,13 +399,75 @@ DWORD WINAPI seg_thread(void *)
 	}
 }
 
+// a host's music (embed_host_song, T7 Ghost AI Ghost Tournament): 1 = on - its song is served (the preview file) and every
+// main-menu music request plays its carrier state instead; 2 = paused - nothing served (Character Select / the fight
+// keep their own music), the next main-menu request turns it on again; 0 = off. Author's test 2026-11-24 (debug log):
+// the bracket screen requests the main-menu music itself right after the host's carrier request, which restarted the
+// stream (~2.6 s of silence) and left the game believing the main-menu music was current (no music after leaving).
+std::atomic<int> g_host_mode{ 0 }, g_host_carrier{ -1 };
+std::wstring g_host_rel; // guarded by g_mx; empty with g_host_bgm >= 0 (one of the game's songs)
+int g_host_bgm = -1;     // guarded by g_mx
+extern std::wstring g_prev_file; // below (song preview)
+extern bool g_prev_vanilla;
+extern std::atomic<int> g_prev_pct;
+// Author's test 2026-12-25 (clean install, Main Menu = the game's "Solitude", bgm 37): the host's carrier was bgm 37 too, so its
+// request was no state change - the menu's song played on in the bracket - and on the way out the menu's request (bgm 37 again)
+// left Ball Wall playing. The carrier is now a state that is neither the one playing nor one the main menu's music plays on
+// (a Custom playlist's game songs for Main Menu, every set); a Random playlist's next main-menu pick avoids it (g_avoid_bgm).
+int g_avoid_bgm = -1; // guarded by g_mx
+void menu_states(std::vector<int> &out) // guarded by g_mx
+{
+	const int pl = g_set.playlist;
+	if (pl >= kCustom1 && pl <= kCustom3)
+		if (const StageSets *ss = g_set.sets(pl, kMainMenu))
+			for (int k = 0; k < kSets; ++k)
+				if (ss->assigned(k))
+					if (const int vb = vanilla_bgm(ss->effective(k).early); vb >= 0)
+						out.push_back(vb);
+}
+int pick_carrier_locked(int prefer) // guarded by g_mx
+{
+	std::vector<int> avoid{ g_state_now.load() };
+	menu_states(avoid);
+	for (int c : { prefer, kCarrierFinal, kCarrierFinal2, kBgmCharaSelect })
+		if (std::find(avoid.begin(), avoid.end(), c) == avoid.end())
+			return c;
+	return prefer;
+}
+void host_serve(bool on)
+{
+	std::lock_guard<std::mutex> lk(g_mx);
+	g_prev_file = on && g_host_bgm < 0 && g_lib.exists(g_host_rel) ? g_lib.full(g_host_rel) : std::wstring();
+	g_prev_vanilla = on && g_host_bgm >= 0; // a game song plays itself (the carrier is its own bgm)
+}
 void __fastcall play_hook(void *mgr, void *actor, int id)
 {
 	if (!g_bgm_ready)
-		return g_play_orig(mgr, actor, id);
+		return play_state(mgr, actor, id);
+	if (g_host_mode && g_host_carrier >= 0)
+	{
+		const char *sel = bgm_name(id, 0);
+		if (sel && starts(sel, "MainMenu"))
+		{
+			g_menu_mgr = mgr, g_menu_actor = actor;
+			if (g_host_mode == 2)
+			{
+				host_serve(true), g_host_mode = 1;
+				{
+					std::lock_guard<std::mutex> lk(g_mx);
+					if (g_host_bgm < 0) // a file: its carrier must differ from what plays now (the fight's state)
+						g_host_carrier = pick_carrier_locked(g_host_carrier);
+				}
+				player::stop();
+				logv("host: main menu again - song back on carrier bgm %d", g_host_carrier.load());
+			}
+			logv("play bgm %d (%s) -> host carrier bgm %d", id, sel, g_host_carrier.load());
+			return play_state(mgr, actor, g_host_carrier);
+		}
+	}
 	std::wstring will; // the song this request will play (as open_hook will resolve it)
 	int keep_pct = -1; // the same .wem continues: its new volume
-	uintptr_t from = uintptr_t(_ReturnAddress()) - g_exe;
+	uintptr_t from = hk_caller(_ReturnAddress()) - g_exe;
 	// recovery (dev 122): the game asks for music while a Jukebox screen is open = it has left the main menu (a stage /
 	// fight / round request, or any request while the menu has not updated for a second; our own screens request
 	// through g_play_orig, never through this hook)
@@ -431,7 +503,11 @@ void __fastcall play_hook(void *mgr, void *actor, int id)
 			{
 				g_lib.scan();
 				if (is_random(g_set.playlist))
+				{
 					g_ctx.pick = random_pick(scene);
+					for (int t = 0; t < 8 && g_avoid_bgm >= 0 && g_ctx.pick.vanilla && g_ctx.pick.bgm == g_avoid_bgm; ++t)
+						g_ctx.pick = random_pick(scene); // the host's carrier is left: not onto its own state
+				}
 			}
 		}
 		g_ctx.final = final;
@@ -548,7 +624,7 @@ void __fastcall play_hook(void *mgr, void *actor, int id)
 		apply_song_volume(keep_pct); // no new stream opens: the volume changes here
 	else if (!will.empty())
 		ext_premute(will);
-	g_play_orig(mgr, actor, out);
+	play_state(mgr, actor, out);
 }
 
 // ---- volume experiment (dev 6) ------------------------------------------------------------------------------
@@ -626,7 +702,23 @@ std::atomic<bool> g_ext_mute{ false };   // Wwise music silenced for the mod's p
 std::atomic<void *> g_shadow{ nullptr }; // file object ([AkFileDesc+0x10]) of the silenced Wwise track
 std::atomic<uint64_t> g_unmute_at{ 0 };  // after a switch back to Wwise music: unmute when the shadow closes, or then
 std::atomic<int> g_game_master_vol{ 10 };
+// a host's silence (embed_host_mute, T7 Ghost AI 2026-11-24: the menus it drives behind its black screen - Character
+// Select's music, the announcer, menu sounds - are not heard): the master volume is 0 while set, the game's own back after
+std::atomic<bool> g_host_mute{ false };
+// a host's music-only silence (T7 Ghost AI v2.0 W6, 2026-12-06: the secret boss screen stays without music, its sound
+// effects stay audible): BGM_Volume 0 and the mod's own player silent, master volume untouched
+std::atomic<bool> g_host_bgm_mute{ false };
 std::atomic<int> g_ext_opening{ 0 };     // an mp3 / wav song's Wwise track is being opened (close race guard)
+// a host's fight song (T7 Ghost AI v2.0 W6 Build 1, 2026-12-06: the secret boss fight's music). While set, the mod's
+// player plays this file (absolute path; loop points from "<file> loops.txt" next to it, see player::load) from the
+// moment it is set, every game music track that opens is served it (silenced), and the end of a track does not stop
+// it - it plays on under the result screen until the host clears it. Embedded copy only (not in the master project).
+std::mutex g_fight_mx;
+std::wstring g_fight_song; // guarded by g_fight_mx
+std::atomic<bool> g_fight_on{ false };
+// author's test 2026-12-06: cleared at once, the boss stage's own (silenced) track came back under the black hold / load.
+// Now "off" only marks it: the song plays on until the next game music track opens, which then takes over.
+std::atomic<bool> g_fight_release{ false };
 
 // called when a music stream opens: re-send BGM_Volume with this song's percentage
 void apply_song_volume(int pct)
@@ -645,13 +737,17 @@ void __fastcall setvol_hook(void *self, int which, int value)
 		return g_setvol_orig(self, which, value);
 	int out = value;
 	if (which == 0)
+	{
 		g_game_master_vol = value; // the mod's player follows the master volume too
+		if (g_host_mute)
+			out = 0;
+	}
 	if (which == 1)
 	{
 		bool changed = g_game_bgm_vol.exchange(value) != value;
 		if (g_curve_patched)
 			out = curve_x(value, g_song_pct);
-		if (g_mute || g_ext_mute)
+		if (g_mute || g_ext_mute || g_host_bgm_mute)
 			out = 0;
 		if (changed)
 			logf("volume: game sets BGM_Volume = %d -> %d", value, out);
@@ -662,7 +758,7 @@ void __fastcall setvol_hook(void *self, int which, int value)
 // the mod's player: song % x the game's BGM and master volume options (their 0..10 curves), silent in the editor
 float ext_gain()
 {
-	if (g_mute)
+	if (g_mute || g_host_mute || g_host_bgm_mute)
 		return 0.f;
 	int bgm = g_game_bgm_vol < 0 ? 10 : g_game_bgm_vol.load();
 	return orig_gain(bgm) * orig_gain(g_game_master_vol); // the song's own % is applied per track by the player (dev 127)
@@ -673,7 +769,7 @@ void resend_bgm()
 {
 	if (!g_setvol_orig || g_game_bgm_vol < 0)
 		return;
-	g_setvol_orig(nullptr, 1, g_mute || g_ext_mute ? 0 : g_curve_patched ? curve_x(g_game_bgm_vol, g_song_pct) : g_game_bgm_vol.load());
+	g_setvol_orig(nullptr, 1, g_mute || g_ext_mute || g_host_bgm_mute ? 0 : g_curve_patched ? curve_x(g_game_bgm_vol, g_song_pct) : g_game_bgm_vol.load());
 }
 void ext_unmute()
 {
@@ -792,7 +888,7 @@ void editor_audio(bool entering)
 		}
 		player::stop();
 		if (g_menu_mgr && g_play_orig)
-			g_play_orig(g_menu_mgr, g_menu_actor, kBgmCharaSelect);
+			play_state(g_menu_mgr, g_menu_actor, kBgmCharaSelect);
 		logf("editor audio: muted");
 		return;
 	}
@@ -924,7 +1020,7 @@ void preview(const std::wstring &rel_in, int pct, bool loop)
 	{
 		// stop -> 448 in between (Y stops first), so this is always a state change: a fresh stream from the start
 		logf("preview: game song bgm %d (%s) at %d%%", vb, narrow(vanilla_label(vb)).c_str(), pct);
-		g_play_orig(g_menu_mgr, g_menu_actor, vb);
+		play_state(g_menu_mgr, g_menu_actor, vb);
 		// unmute now: bgm 448 is the editor's own (silent) state - no new stream opens for it
 		g_mute = false;
 		g_song_pct = -1;
@@ -936,14 +1032,14 @@ void preview(const std::wstring &rel_in, int pct, bool loop)
 		g_mute = true;
 		if (g_setvol_orig)
 			g_setvol_orig(nullptr, 1, 0);
-		g_play_orig(g_menu_mgr, g_menu_actor, kBgmCharaSelect);
+		play_state(g_menu_mgr, g_menu_actor, kBgmCharaSelect);
 		logf("preview: stopped");
 		return;
 	}
 	g_prev_toggle = !g_prev_toggle;
 	int carrier = g_prev_toggle ? kCarrierFinal : kCarrierFinal2;
 	logf("preview: %s at %d%% (carrier bgm %d)", narrow(rel).c_str(), pct, carrier);
-	g_play_orig(g_menu_mgr, g_menu_actor, carrier);
+	play_state(g_menu_mgr, g_menu_actor, carrier);
 }
 void preview_volume(int pct)
 {
@@ -1056,6 +1152,22 @@ int __fastcall open_hook(void *io, const wchar_t *path, void *desc)
 	{
 		g_mute = false;  // the editor is silent except for its preview
 		g_song_pct = -1; // always re-send (the previous preview may have had the same %)
+	}
+	// a host's fight song (W6 Build 1): every game music track is served it while it is set
+	if (m && bank::is_bgm_media(m) && !previewing && g_fight_on && g_fight_release.exchange(false))
+	{
+		{
+			std::lock_guard<std::mutex> lk(g_fight_mx);
+			g_fight_song.clear();
+		}
+		g_fight_on = false;
+		logf("host: fight song ends - the next music track takes over");
+	}
+	if (m && bank::is_bgm_media(m) && !previewing && g_fight_on)
+	{
+		std::lock_guard<std::mutex> lk(g_fight_mx);
+		if (!g_fight_song.empty())
+			target = g_fight_song, target_rel.clear(), song_pct = 100;
 	}
 	// a Bonus track Wwise plays itself (Vorbis) with its own level (user, 2026-11-13): the song volume carries it
 	if (uint32_t gm = player::game_media(target); gm && song_pct > 0 && !player::is_external(target))
@@ -1178,6 +1290,8 @@ int __fastcall close_hook(void *self, void *desc)
 		g_shadow = nullptr;
 		if (g_ext_opening > 0)
 			return g_close_orig(self, desc); // the previous song's track: the next mp3 / wav is opening right now
+		if (g_fight_on)
+			return g_close_orig(self, desc); // a host's fight song plays on (W6 Build 1); Wwise music stays silent
 		if (!g_unmute_at)
 			player::stop(); // the song's own track ended
 		ext_unmute();
@@ -1218,9 +1332,16 @@ bool is_bgm_file(const wchar_t *f)
 	uint32_t m = media_id(f);
 	return m && bank::is_bgm_media(m);
 }
+// a host's pak filter (T7 Ghost AI's Custom Stage Framework, 2026-12-04): true = this pak answers "not here" for this
+// file (its inactive stage paks; a Custom Slot's Stage Select art). Only one hook per function is possible, so the
+// host asks through ours (embed_pak_filter). file = the looked-up name (may be null).
+using HostPakFilter = bool (*)(void *pak, const wchar_t *file);
+std::atomic<HostPakFilter> g_host_pak_filter{ nullptr };
 void *__fastcall pakfind_hook(void *pak, void *fs)
 {
 	const wchar_t *f = fs ? *reinterpret_cast<const wchar_t *const *>(fs) : nullptr;
+	if (const HostPakFilter h = g_host_pak_filter.load(std::memory_order_relaxed); h && pak && h(pak, f))
+		return nullptr;
 	if (pak && is_bgm_file(f) && !is_game_pak(pak))
 	{
 		static std::mutex mx;
@@ -1268,7 +1389,7 @@ uint32_t __fastcall posteventw_hook(const wchar_t *ev, uint64_t go, uint32_t fla
 void hook(uintptr_t rva, void *fn, void **orig, const char *name)
 {
 	void *t = reinterpret_cast<void *>(g_exe + rva);
-	MH_STATUS a = MH_CreateHook(t, fn, orig), b = MH_EnableHook(t);
+	MH_STATUS a = hk_create(t, fn, orig), b = hk_enable(t);
 	logf("hook %s @exe+%llX: create %d enable %d", name, (unsigned long long)rva, a, b);
 }
 
@@ -1338,6 +1459,8 @@ DWORD WINAPI init_thread(void *)
 		return 0;
 	}
 #endif
+	if (g_host_hooks && g_host_hooks->before_hooks)
+		g_host_hooks->before_hooks(); // (a launcher loading another mod into the starting game: that mod's hooks go first)
 	if (mm::install())
 		mm::g_screen_tick = &pl::tick;
 		mm::g_on_rebuild = &menu_rebuilt; // recovery (dev 122)
@@ -1381,12 +1504,12 @@ DWORD WINAPI init_thread(void *)
 #endif
 	{
 		static const uint8_t close_pro[] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x5A, 0x10 };
-		if (memcmp(reinterpret_cast<void *>(g_exe + kClose), close_pro, sizeof close_pro) == 0)
+		if (hk_same(reinterpret_cast<void *>(g_exe + kClose), close_pro, sizeof close_pro) == 0)
 			hook(kClose, reinterpret_cast<void *>(&close_hook), reinterpret_cast<void **>(&g_close_orig), "io close");
 		else
 			logf("io close: prologue differs - mp3 / wav songs will not stop with their track");
 		static const uint8_t pakfind_pro[] = { 0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x6C, 0x24, 0x20, 0x56, 0x57, 0x41, 0x57 };
-		if (memcmp(reinterpret_cast<void *>(g_exe + kPakFind), pakfind_pro, sizeof pakfind_pro) == 0)
+		if (hk_same(reinterpret_cast<void *>(g_exe + kPakFind), pakfind_pro, sizeof pakfind_pro) == 0)
 			hook(kPakFind, reinterpret_cast<void *>(&pakfind_hook), reinterpret_cast<void **>(&g_pakfind_orig), "pak find");
 		else
 			logf("pak find: prologue differs - BGM pak mods are not blocked");
@@ -1518,5 +1641,206 @@ void embed_start() { CloseHandle(CreateThread(nullptr, 0, init_thread, nullptr, 
 uint32_t embed_post_flags(const wchar_t *ev, uint32_t flags) { return post_flags(ev, flags); }
 void embed_post_done(const wchar_t *ev, uint32_t r) { post_done(ev, r); }
 const wchar_t *embed_version() { return kModVersion; }
+// the host's main-menu extensions (mainmenu.hpp extension points; T7 Ghost AI's Offline sub-menu entry)
+void embed_set_menu_ext(void *cursor, void *confirm, void *info, void *after_update)
+{
+	mm::g_cursor_ext = reinterpret_cast<decltype(mm::g_cursor_ext)>(cursor);
+	mm::g_confirm_ext = reinterpret_cast<decltype(mm::g_confirm_ext)>(confirm);
+	mm::g_info_ext = reinterpret_cast<decltype(mm::g_info_ext)>(info);
+	mm::g_after_update_ext = reinterpret_cast<decltype(mm::g_after_update_ext)>(after_update);
+}
+// the main menu's background video scene (background.hpp): the host's screens that switch it (T7 Ghost AI's Ghost
+// Tournament bracket switches to the online scene) put the menu's own scene back. Game thread, main-menu update.
+int embed_bg_current()
+{
+	const uintptr_t bm = bg::back_movie();
+	return bm ? mm::fn<int(__fastcall *)(uintptr_t)>(bg::kCurrent)(bm) : -1;
+}
+void embed_bg_scene(int idx)
+{
+	if (idx >= 0)
+		bg::play_scene(idx);
+}
+// a host's own music on a main-menu screen (T7 Ghost AI, 2026-11-24: "Ball Wall" on the Ghost Tournament bracket): a
+// library song (e.g. L"wem:765555139") through the song preview's path - the preview file is served for the next music
+// opens and a carrier state starts a fresh stream; nullptr = the preview file cleared and the main menu's own music
+// requested again, as the playlist editor does when it closes. The host MUST clear it before any other screen / fight
+// requests music (a set preview file is served for every music open).
+void embed_host_tournament(bool on) { g_host_tournament = on; }
+void embed_host_hooks(const HostHooks *h) { g_host_hooks = h; } // before embed_claim; see common.hpp
+// A host's custom stages (T7 Ghost AI's Custom Stage Framework, 2026-12-05): `n` names + the game stage each is made
+// for, in the order the stage list shows them (after Island Paradise). n = 0: none. Assignments belong to the names.
+void embed_custom_stages(const wchar_t *const *names, const int *bases, int n)
+{
+	std::vector<int> ids;
+	for (int i = 0; i < n; ++i)
+		if (names[i] && *names[i])
+			ids.push_back(custom_id(names[i]));
+	std::lock_guard<std::mutex> lk(g_custom_mx);
+	for (int i = 0, k = 0; i < n; ++i)
+		if (names[i] && *names[i])
+			g_custom_base[size_t(ids[size_t(k++)] - kCustomBase)] = bases ? bases[i] : -1;
+	if (g_custom_listed != ids)
+		logf("custom stages: %zu listed by the host", ids.size());
+	g_custom_listed = ids;
+}
+// the custom stage of the fight being set up (its name as listed), nullptr = the fight is on a game stage
+void embed_custom_current(const wchar_t *name)
+{
+	const int id = name && *name ? custom_id(name) : -1;
+	if (g_custom_now.exchange(id) != id)
+		logf("custom stages: the fight is on %s", id < 0 ? "a game stage" : narrow(name).c_str());
+}
+void embed_host_bgm_mute(bool on)
+{
+	if (g_host_bgm_mute.exchange(on) == on)
+		return;
+	resend_bgm();
+	logv("host: music %s", on ? "muted (BGM_Volume 0)" : "back");
+}
+// W6 Build 1: abs = the song to play now (see g_fight_song); nullptr / "" = off (the player stops, game music audible)
+void embed_host_fight_song(const wchar_t *abs)
+{
+	const std::wstring want = abs ? abs : L"";
+	if (want.empty() && g_fight_on)
+	{
+		if (!g_fight_release.exchange(true))
+			logf("host: fight song plays on until the next music track opens");
+		return;
+	}
+	g_fight_release = false;
+	{
+		std::lock_guard<std::mutex> lk(g_fight_mx);
+		if (want == g_fight_song)
+			return;
+		g_fight_song = want;
+	}
+	g_fight_on = !want.empty();
+	if (want.empty())
+	{
+		player::stop();
+		ext_unmute();
+		logf("host: fight song off - game music audible again");
+		return;
+	}
+	g_unmute_at = 0;
+	if (!g_ext_mute.exchange(true) && g_setvol_orig)
+		g_setvol_orig(nullptr, 1, 0);
+	player::play(want, false, 100);
+	logf("host: fight song %s", narrow(want).c_str());
+}
+// T7 Ghost AI v2.0 (2026-12-23, embedded copy only): the host answers for files it keeps packed (the fight song and its
+// "loops.txt", src/machine_media.hpp) - the player asks it before opening a file
+void embed_host_reader(bool (*fn)(const wchar_t *path, std::vector<uint8_t> &out)) { player::g_host_read = fn; }
+void embed_host_mute(bool on)
+{
+	if (g_host_mute.exchange(on) == on || !g_setvol_orig)
+		return;
+	g_setvol_orig(nullptr, 0, on ? 0 : g_game_master_vol.load());
+	logv("host: %s", on ? "muted (master volume 0)" : "unmuted (master volume back)");
+}
+// rel / pct: the host's default song and its volume (Ball Wall at 85%). The user's Ghost Tournament entry wins: a Custom
+// playlist's assignment (a file, or one of the game's songs on its own states; "default" = the host's song), a Random
+// playlist's pick (as for a stage) - each time the host turns its music on
+void embed_host_song(const wchar_t *rel, int carrier, int pct)
+{
+	// rel + carrier: on; rel + carrier, then nullptr with carrier >= 0: paused (embed_host_pause); nullptr, -1: off
+	if (rel && *rel && carrier >= 0)
+	{
+		std::wstring use = rel;
+		int bgm = -1, vol = pct;
+		{
+			std::lock_guard<std::mutex> lk(g_mx);
+			build_vanilla();
+			reload_settings_if_changed();
+			g_lib.scan();
+			const int pl = g_set.playlist;
+			if (is_random(pl))
+			{
+				const Pick p = random_pick(kGhostTournament);
+				if (p.active && p.vanilla)
+					use.clear(), bgm = p.bgm, vol = 100;
+				else if (p.active && g_lib.exists(p.rel))
+					use = p.rel, vol = g_set.song_volume(p.rel);
+			}
+			else if (pl >= kCustom1 && pl <= kCustom3)
+				if (const Assign *a = cur_assign(pl, kGhostTournament))
+				{
+					if (const int vb = vanilla_bgm(a->early); vb >= 0)
+						use.clear(), bgm = vb, vol = a->early_vol;
+					else if (g_lib.exists(a->early))
+						use = a->early, vol = a->early_vol;
+				}
+			g_host_rel = use, g_host_bgm = bgm;
+			if (bgm < 0)
+				carrier = pick_carrier_locked(carrier);
+		}
+		if (bgm >= 0)
+			carrier = bgm; // the game's song on its own states
+		g_host_carrier = carrier;
+		host_serve(true);
+		g_host_mode = 1;
+		g_prev_pct = vol;
+		player::stop(); // a song of the mod's own player (mp3 / wav / PCM menu theme) stops; Wwise plays the host's
+		logf("host: song %s at %d%% on carrier bgm %d", bgm >= 0 ? "(a game song)" : narrow(use).c_str(), vol, carrier);
+		if (g_menu_mgr && g_play_orig)
+			play_state(g_menu_mgr, g_menu_actor, carrier);
+		return;
+	}
+	if (!rel && carrier >= 0 && g_host_mode)
+	{
+		host_serve(false);
+		g_host_mode = 2;
+		logf("host: song paused (the next main-menu request brings it back)");
+		return;
+	}
+	const bool was = g_host_mode != 0;
+	const int left = g_host_carrier.exchange(-1);
+	g_host_mode = 0;
+	{
+		std::lock_guard<std::mutex> lk(g_mx);
+		g_avoid_bgm = g_host_bgm < 0 ? left : -1;
+		g_prev_file.clear();
+		g_prev_vanilla = false;
+		g_ctx = Ctx{}; // the main menu is a new visit: a new pick, from the start
+	}
+	seg_set(L"");
+	if (was && g_menu_mgr)
+		play_hook(g_menu_mgr, g_menu_actor, kBgmMainMenu); // a real state change (from the carrier): the menu's song
+	{
+		std::lock_guard<std::mutex> lk(g_mx);
+		g_avoid_bgm = -1;
+	}
+	g_mute = false;
+	resend_bgm();
+	logf("host: song off - main menu music back");
+}
+// a host's .usm redirect (background.hpp): game_name (e.g. L"Online.usm") is opened as file while set; nullptr clears
+void embed_usm_redirect(const wchar_t *game_name, const wchar_t *file)
+{
+	std::lock_guard lk(bg::g_host_mx);
+	bg::g_host_name = game_name && file ? game_name : L"";
+	bg::g_host_file = game_name && file ? file : L"";
+}
+// a host's .usm list (background.hpp g_host_map): game_name (a file name, e.g. L"StageSelect_RP.usm") is opened from
+// file when the game folder has no such file; file == nullptr removes the name
+void embed_usm_map(const wchar_t *game_name, const wchar_t *file)
+{
+	if (!game_name)
+		return;
+	std::wstring key(game_name);
+	for (wchar_t &c : key)
+		c = towlower(c);
+	std::lock_guard lk(bg::g_host_mx);
+	if (file)
+		bg::g_host_map[key] = file;
+	else
+		bg::g_host_map.erase(key);
+}
+// a host's pak filter in our FPakFile::Find hook (pakfind_hook): fn(pak, file) true = "not in this pak"; nullptr clears
+void embed_pak_filter(bool (*fn)(void *pak, const wchar_t *file))
+{
+	g_host_pak_filter = fn;
+}
 } // namespace jb
 #endif

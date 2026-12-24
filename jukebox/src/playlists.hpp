@@ -106,10 +106,10 @@ inline bool install_pinfo()
 {
 	static const uint8_t pro[] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x48, 0x8B, 0xD9 };
 	void *t = reinterpret_cast<void *>(g_exe + kPlayerInfoRefresh);
-	if (memcmp(t, pro, sizeof pro) != 0)
+	if (hk_same(t, pro, sizeof pro) != 0)
 		return logf("playlists: player information hook: prologue differs"), false;
-	MH_STATUS a = MH_CreateHook(t, reinterpret_cast<void *>(&pinfo_hook), reinterpret_cast<void **>(&g_pinfo_orig)),
-	          b = MH_EnableHook(t);
+	MH_STATUS a = hk_create(t, reinterpret_cast<void *>(&pinfo_hook), reinterpret_cast<void **>(&g_pinfo_orig)),
+	          b = hk_enable(t);
 	logf("hook player info refresh @exe+%llX: create %d enable %d", (unsigned long long)kPlayerInfoRefresh, a, b);
 	return a == MH_OK && b == MH_OK;
 }

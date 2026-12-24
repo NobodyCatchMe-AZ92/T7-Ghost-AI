@@ -662,8 +662,26 @@ inline void info_written(const char *text)
 	if (text != kJukeboxInfo && g_info_moved)
 		info_pin(false);
 }
+// Extension points for a host mod that adds menu entries of its own (T7 Ghost AI 2.0: an Offline sub-menu entry). The
+// game's list cursor / confirm / info functions take one hook each, and this file owns them, so the host gets callbacks
+// instead. All null in the standalone Jukebox Infinity. Game thread. (2026-11-22)
+//  cursor: called first for EVERY list-cursor call; return true to replace it (*ret = result; orig = the game's)
+//  confirm: called after the game's confirm check with its result; return true to replace the result (*out)
+//  info: called before the info line is written; return true if the host wrote it
+//  after_update: called after each main-menu update (to redo a highlight the game drew over)
+using CursorFn = uintptr_t(__fastcall *)(uintptr_t, int *, int, const uint8_t *, uintptr_t);
+inline bool (*g_cursor_ext)(uintptr_t from, uintptr_t padA, int *cursor, int count, const uint8_t *sel, uintptr_t padB,
+                            CursorFn orig, uintptr_t *ret) = nullptr;
+inline bool (*g_confirm_ext)(uintptr_t from, bool result, bool *out) = nullptr;
+inline bool (*g_info_ext)(uintptr_t menu) = nullptr;
+inline void (*g_after_update_ext)(uintptr_t menu) = nullptr;
 inline void __fastcall info_hook(uintptr_t menu)
 {
+	if (g_info_ext && g_info_ext(menu))
+	{
+		info_pin(false);
+		return;
+	}
 	if (!g_info_override.empty())
 	{
 		set_info(g_info_override.c_str());
@@ -754,6 +772,8 @@ inline void __fastcall update_hook(uintptr_t menu, uintptr_t pad)
 	if (g_screen_up)
 		return; // our screen is up: the main menu waits, as it does for the game's own pop-ups
 	g_update_orig(menu, pad);
+	if (g_after_update_ext)
+		g_after_update_ext(menu);
 	if (g_redo_highlight && menu == g_menu)
 	{
 		g_redo_highlight = false;
@@ -778,7 +798,7 @@ using TextKeyFn = void(__fastcall *)(uintptr_t, const char *, const char *, uint
 inline TextKeyFn g_textkey_orig = nullptr;
 inline void __fastcall textkey_hook(uintptr_t w, const char *var, const char *key, uintptr_t a4, bool a5, int a6)
 {
-	uintptr_t from = uintptr_t(_ReturnAddress()) - g_exe;
+	uintptr_t from = hk_caller(_ReturnAddress()) - g_exe;
 	int i = -1;
 	char renamed[32];
 	if ((from == kFromBuildLabel || from == kFromBuildGlow) && var && sscanf_s(var, "$Main%d", &i) == 1 &&
@@ -794,7 +814,9 @@ using CursorFn = uintptr_t(__fastcall *)(uintptr_t, int *, int, const uint8_t *,
 inline CursorFn g_cursor_orig = nullptr;
 inline uintptr_t __fastcall cursor_hook(uintptr_t padA, int *cursor, int count, const uint8_t *sel, uintptr_t padB)
 {
-	if (uintptr_t(_ReturnAddress()) - g_exe != kFromMainCursor || !g_slot_item || count != kItems || !cursor)
+	if (uintptr_t ext_ret = 0; g_cursor_ext && g_cursor_ext(hk_caller(_ReturnAddress()) - g_exe, padA, cursor, count, sel, padB, g_cursor_orig, &ext_ret))
+		return ext_ret;
+	if (hk_caller(_ReturnAddress()) - g_exe != kFromMainCursor || !g_slot_item || count != kItems || !cursor)
 		return g_cursor_orig(padA, cursor, count, sel, padB);
 	// visual list: 0..4, Jukebox, 5..10
 	static const int kOrder[kItems + 1] = { 0, 1, 2, 3, 4, -1, 5, 6, 7, 8, 9, 10 };
@@ -845,7 +867,9 @@ inline ConfirmFn g_confirm_orig = nullptr;
 inline bool __fastcall confirm_hook(uintptr_t pad)
 {
 	bool r = g_confirm_orig(pad);
-	if (r && g_virtual && uintptr_t(_ReturnAddress()) - g_exe == kFromMainConfirm)
+	if (bool ext_out = r; g_confirm_ext && g_confirm_ext(hk_caller(_ReturnAddress()) - g_exe, r, &ext_out))
+		return ext_out;
+	if (r && g_virtual && hk_caller(_ReturnAddress()) - g_exe == kFromMainConfirm)
 	{
 		play(g_slot_item, "Decide");
 		g_open_request = true;
@@ -880,7 +904,7 @@ inline bool install()
 	for (auto &h : hooks)
 	{
 		void *t = reinterpret_cast<void *>(g_exe + h.rva);
-		if (h.pro && memcmp(t, h.pro, h.n) != 0)
+		if (h.pro && hk_same(t, h.pro, h.n) != 0)
 		{
 			logf("main menu: %s prologue differs - Jukebox entry disabled", h.name);
 			return false;
@@ -889,7 +913,7 @@ inline bool install()
 	for (auto &h : hooks)
 	{
 		void *t = reinterpret_cast<void *>(g_exe + h.rva);
-		MH_STATUS a = MH_CreateHook(t, h.fn, h.orig), b = MH_EnableHook(t);
+		MH_STATUS a = hk_create(t, h.fn, h.orig), b = hk_enable(t);
 		logf("hook %s @exe+%llX: create %d enable %d", h.name, (unsigned long long)h.rva, a, b);
 		ok = ok && a == MH_OK && b == MH_OK;
 	}

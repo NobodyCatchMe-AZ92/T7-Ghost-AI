@@ -255,8 +255,28 @@ inline void speaker_row(int r, bool on)
 }
 
 // ---- settings access (g_mx) -----------------------------------------------------------------------------
-inline int entry_count() { return int(sizeof kStages / sizeof kStages[0]); }
-inline int stage_id(int entry) { return kStages[entry].id; }
+// the stage list's rows: the game's stages, a host's custom stages (after Island Paradise, in the host's order;
+// 2026-12-05), then the scenes (Ghost Tournament, the last one, only with a host)
+inline int stage_rows()
+{
+	int n = 0;
+	for (auto &s : kStages)
+		n += !is_scene(s.id);
+	return n;
+}
+inline int entry_count() { return int(sizeof kStages / sizeof kStages[0]) - (g_host_tournament ? 0 : 1) + int(custom_listed().size()); }
+inline int stage_id(int entry)
+{
+	const int ns = stage_rows();
+	const std::vector<int> cl = custom_listed();
+	const int last = int(sizeof kStages / sizeof kStages[0]) - 1;
+	if (entry < ns)
+		return kStages[(std::max)(entry, 0)].id;
+	if (entry < ns + int(cl.size()))
+		return cl[size_t(entry - ns)];
+	return kStages[(std::min)(entry - int(cl.size()), last)].id;
+}
+inline std::wstring entry_name(int entry) { return scene_label(stage_id(entry)); }
 // Song Sets (user, 2026-11-17): the stage list's right column selects Set 1..5 / Random Set per stage; the editor
 // shows and edits the selected set (Random Set: nothing to edit - A does nothing)
 inline int selected_set(int entry)
@@ -385,6 +405,10 @@ inline void note_tick()
 inline void draw_left()
 {
 	int n = entry_count();
+	if (g_cursor >= n) // the host's custom stage list shrank while the menu is open
+		g_cursor = n - 1;
+	if (g_entry >= n)
+		g_entry = n - 1;
 	// top row: the highlighted stage's songs (at-a-glance overview of the cursor stage)
 	{
 		int e = (std::clamp)(g_cursor, 0, n - 1);
@@ -480,7 +504,7 @@ inline void draw_left()
 			// "*" left of the name: any song set of this stage / scene differs from the defaults (user, 2026-11-13 /
 			// 2026-11-17); the right column: the selected song set, with arrows on the highlighted row (Left / Right)
 			const bool sel_row = g_focus == kStagesList && e == g_cursor;
-			draw_row(1, r, sel_row, narrow(kStages[e].name), narrow(set_name(selected_set(e))), sel_row,
+			draw_row(1, r, sel_row, narrow(entry_name(e)), narrow(set_name(selected_set(e))), sel_row,
 			         stage_customised(e) ? "&nbsp;&nbsp;*" : "");
 		}
 	}
@@ -621,7 +645,7 @@ inline void draw_right()
 		return;
 	}
 	bool scene = is_scene(stage_id(g_entry));
-	std::string head = narrow(kStages[g_entry].name) +
+	std::string head = narrow(entry_name(g_entry)) +
 	                   (scene ? "" : g_slot == 2 ? std::string(" - ") + special_head(stage_id(g_entry)) : g_slot ? " - Final Round" : " - Round 1");
 	int total = song_rows();
 	head += " - " + narrow(set_name(selected_set(g_entry)));                                            // Song Sets
@@ -1286,7 +1310,7 @@ inline bool tick(uint32_t pad)
 		{
 			const int sel = (selected_set(g_cursor) + lr + kSetRandom + 1) % (kSetRandom + 1);
 			select_set(g_cursor, sel);
-			logf("editor: %s -> %s", narrow(kStages[g_cursor].name).c_str(), narrow(set_name(sel)).c_str());
+			logf("editor: %s -> %s", narrow(entry_name(g_cursor)).c_str(), narrow(set_name(sel)).c_str());
 			draw_left();
 			mm::sfx_cursor();
 		}
@@ -1303,7 +1327,7 @@ inline bool tick(uint32_t pad)
 			}
 			else
 				open_round_popup();
-			logf("editor: %s selected", narrow(kStages[g_entry].name).c_str());
+			logf("editor: %s selected", narrow(entry_name(g_entry)).c_str());
 		}
 		break;
 	case kRoundPopup:
@@ -1323,7 +1347,7 @@ inline bool tick(uint32_t pad)
 			if (idx == reset_row)
 			{
 				reset_stage(g_entry);
-				logf("editor: %s reset to default (all song sets)", narrow(kStages[g_entry].name).c_str());
+				logf("editor: %s reset to default (all song sets)", narrow(entry_name(g_entry)).c_str());
 			}
 			g_focus = kStagesList;
 			draw_left();
@@ -1513,7 +1537,7 @@ inline bool tick(uint32_t pad)
 			preview_stop();
 			std::wstring rel = g_rcur == 0 ? L"" : g_rows[size_t(g_rcur - 1)].rel;
 			assign(g_entry, g_slot, rel, is_random_rel(rel) || is_unassigned_rel(rel) ? 100 : volume(rel));
-			logf("editor: %s %s %s = %s (%d%%)", narrow(kStages[g_entry].name).c_str(), narrow(set_name(selected_set(g_entry))).c_str(),
+			logf("editor: %s %s %s = %s (%d%%)", narrow(entry_name(g_entry)).c_str(), narrow(set_name(selected_set(g_entry))).c_str(),
 			     g_slot == 2 ? "Special" : g_slot ? "Final" : "Round 1",
 			     rel.empty() ? "default" : narrow(rel).c_str(), rel.empty() ? 100 : volume(rel));
 			goto_play(panel(2, g_rcur - g_rtop), "Decide");

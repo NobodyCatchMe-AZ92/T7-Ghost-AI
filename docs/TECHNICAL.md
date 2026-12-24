@@ -1,4 +1,8 @@
-# T7 Ghost AI — technical overview
+# T7 Single Player Expansion (T7 Ghost AI) — technical overview
+
+> This file documents the Ghost AI, the recorders, the data pipeline and the v1.x features. What v2.0 added
+> (the new game modes, the Custom Stage Framework, add-ons, skins and the rest) is documented by topic in the
+> research notes, [research/README.md](research/README.md), and in [ADDONS.md](ADDONS.md).
 
 Target: Tekken 7, Steam, final build (`TekkenGame-Win64-Shipping.exe`, PE timestamp `0x63EB1C19`,
 2023-02-14, Unreal Engine 4). The mod checks the timestamp and stays inert on any other build (with a

@@ -17,7 +17,9 @@ namespace jb {
 // ---- music slots ------------------------------------------------------------------------------------------
 // A slot = what the user can assign a song to. Stages have Early (rounds before match point) and Final; the
 // special scenes have one song each (stored as Early).
-enum Scene : int { kMainMenu = 1000, kCharSelect = 1001, kWarmup = 1002, kCustomization = 1003 };
+// kGhostTournament (2026-11-24): T7 Ghost AI's Ghost Tournament bracket screen - a host scene, never requested by the game;
+// the host's music (embed_host_song) plays its assignment. Listed only while a host has the mode (g_host_tournament).
+enum Scene : int { kMainMenu = 1000, kCharSelect = 1001, kWarmup = 1002, kCustomization = 1003, kGhostTournament = 1004 };
 
 struct StageInfo
 {
@@ -37,14 +39,92 @@ inline constexpr StageInfo kStages[] = {
 	{ 58, L"Vermilion Gates" }, { 59, L"Island Paradise" },
 	{ kMainMenu, L"Main Menu" }, { kCharSelect, L"Character Select" }, { kWarmup, L"Online Warm-Up" },
 	{ kCustomization, L"Customization" },
+	{ kGhostTournament, L"Ghost Tournament" }, // keep LAST: hidden from the editor without a host (entry_count)
 };
-inline bool is_scene(int id) { return id >= 1000; }
+// set by T7 Ghost AI (embed_host_tournament): the Ghost Tournament entry shows in the stage list. The standalone Jukebox
+// never shows it (it stays off whenever T7 Ghost AI's built-in Jukebox runs); its saved assignment is kept either way.
+inline std::atomic<bool> g_host_tournament{ false };
+// Custom stages (2026-12-05, for T7 Ghost AI's Custom Stage Framework; its author's design): a host lists its custom
+// stages (embed_custom_stages: name + the game stage each is made for, in the host's order). Each gets an entry in the
+// stage list after Island Paradise, before Main Menu; unassigned = the game's music (its base stage's). An assignment
+// belongs to the stage's NAME, so it follows the stage when the host's order changes: a custom stage has a session id
+// (kCustomBase + n) from the name registry below, and the ini stores it under the name in its own sections
+// "[Custom N: Custom Stages]" (older versions skip those sections). The standalone Jukebox never lists any; what the
+// ini holds for them is kept either way.
+inline constexpr int kCustomBase = 2000;
+inline constexpr const wchar_t *kCustomSection = L": Custom Stages";
+inline std::mutex g_custom_mx;
+inline std::vector<std::wstring> g_custom_names; // id - kCustomBase -> name (grows only: an id stays valid all session)
+inline std::vector<int> g_custom_base;           // same index: the game stage it is made for, -1 = not known now
+inline std::vector<int> g_custom_listed;         // the ids the host lists now, in its order
+inline std::atomic<int> g_custom_now{ -1 };      // the custom stage of the fight being set up (embed_custom_current), -1 = none
+inline bool is_custom(int id) { return id >= kCustomBase; }
+inline int custom_id(const std::wstring &name) // registers the name; upper / lower case ignored
+{
+	std::lock_guard<std::mutex> lk(g_custom_mx);
+	for (size_t i = 0; i < g_custom_names.size(); ++i)
+		if (_wcsicmp(g_custom_names[i].c_str(), name.c_str()) == 0)
+			return kCustomBase + int(i);
+	g_custom_names.push_back(name), g_custom_base.push_back(-1);
+	return kCustomBase + int(g_custom_names.size()) - 1;
+}
+inline std::wstring custom_name(int id)
+{
+	std::lock_guard<std::mutex> lk(g_custom_mx);
+	const size_t i = size_t(id - kCustomBase);
+	return id >= kCustomBase && i < g_custom_names.size() ? g_custom_names[i] : std::wstring();
+}
+inline int custom_base(int id)
+{
+	std::lock_guard<std::mutex> lk(g_custom_mx);
+	const size_t i = size_t(id - kCustomBase);
+	return id >= kCustomBase && i < g_custom_base.size() ? g_custom_base[i] : -1;
+}
+inline std::vector<int> custom_listed()
+{
+	std::lock_guard<std::mutex> lk(g_custom_mx);
+	return g_custom_listed;
+}
+// a name as an ini key: no '=', '.', '%', '[', ']' or ';' (written %XX), so "<key>.Early=<song>" splits as ever
+inline std::wstring custom_key(const std::wstring &name)
+{
+	std::wstring o;
+	for (wchar_t ch : name)
+		if (ch == L'=' || ch == L'.' || ch == L'%' || ch == L'[' || ch == L']' || ch == L';' || ch < 0x20)
+		{
+			wchar_t b[8];
+			swprintf(b, 8, L"%%%02X", unsigned(ch) & 0xFF);
+			o += b;
+		}
+		else
+			o += ch;
+	return o;
+}
+inline std::wstring custom_unkey(const std::wstring &key)
+{
+	std::wstring o;
+	for (size_t i = 0; i < key.size(); ++i)
+		if (key[i] == L'%' && i + 2 < key.size() && iswxdigit(key[i + 1]) && iswxdigit(key[i + 2]))
+			o += wchar_t(wcstoul(key.substr(i + 1, 2).c_str(), nullptr, 16)), i += 2;
+		else
+			o += key[i];
+	return o;
+}
+inline bool is_scene(int id) { return id >= 1000 && id < kCustomBase; }
 inline const wchar_t *stage_name(int id)
 {
 	for (auto &s : kStages)
 		if (s.id == id)
 			return s.name;
 	return nullptr;
+}
+// a stage / scene / custom stage by name, for the editor and the log
+inline std::wstring scene_label(int id)
+{
+	if (is_custom(id))
+		return custom_name(id);
+	const wchar_t *n = stage_name(id);
+	return n ? n : L"?";
 }
 
 // ---- library ----------------------------------------------------------------------------------------------
@@ -413,9 +493,11 @@ constexpr const wchar_t *kUnusedFolderOld = L"Tekken 7 Unused Tracks"; // its na
 
 // Special slot (user, 2026-11-13): the stages where a character's own song replaces the final round's music -
 // Twilight Conflict (Day / Evening): Lars (VREDE, or LOVE & ENERGY in his NJPW costume); Dragon's Nest: Leroy
-inline bool has_special(int stage) { return stage == 4 || stage == 54 || stage == 5; }
-inline const char *special_label(int stage) { return stage == 5 ? "SPECIAL - LEROY'S THEME" : "SPECIAL - LARS' THEME"; }
-inline const char *special_head(int stage) { return stage == 5 ? "Special (Leroy's Theme)" : "Special (Lars' Theme)"; }
+// (a custom stage: as the game stage it is made for)
+inline int special_of(int stage) { return is_custom(stage) ? custom_base(stage) : stage; }
+inline bool has_special(int stage) { return stage = special_of(stage), stage == 4 || stage == 54 || stage == 5; }
+inline const char *special_label(int stage) { return special_of(stage) == 5 ? "SPECIAL - LEROY'S THEME" : "SPECIAL - LARS' THEME"; }
+inline const char *special_head(int stage) { return special_of(stage) == 5 ? "Special (Leroy's Theme)" : "Special (Lars' Theme)"; }
 // the game's FinalRound states of those character songs
 inline bool is_special_state(const char *fin)
 {
@@ -588,15 +670,18 @@ inline bool load_settings(Settings &st)
 			s.volume[k] = (std::clamp)(_wtoi(v.c_str()), 0, 300);
 		else
 			for (int c = 0; c < 3; ++c)
-				if (_wcsicmp(section.c_str(), kPlaylistNames[kCustom1 + c]) == 0)
+			{
+				// "[Custom N: Custom Stages]": the same keys with a custom stage's name (custom_key) in place of the id
+				const bool cst = _wcsicmp(section.c_str(), (std::wstring(kPlaylistNames[kCustom1 + c]) + kCustomSection).c_str()) == 0;
+				if (cst || _wcsicmp(section.c_str(), kPlaylistNames[kCustom1 + c]) == 0)
 				{
 					size_t dot = k.find(L'.');
-					if (dot == std::wstring::npos || v.empty())
+					if (dot == std::wstring::npos || dot == 0 || v.empty())
 						break;
 					// Song Sets: "<id>.Early" ... = Set 1 (the keys from before Song Sets); "<id>.Set2.Early" ... = Sets 2-5
 					// (a key present = that slot is assigned; "default" = the game's music); "<id>.Set" = the selector
 					// (1..5 / Random)
-					int id = _wtoi(k.substr(0, dot).c_str());
+					int id = cst ? custom_id(custom_unkey(k.substr(0, dot))) : _wtoi(k.substr(0, dot).c_str());
 					std::wstring part = k.substr(dot + 1);
 					if (_wcsicmp(part.c_str(), L"Set") == 0)
 					{
@@ -628,6 +713,7 @@ inline bool load_settings(Settings &st)
 						ss.has[k_set][slot] = true;
 					}
 				}
+			}
 	}
 	s.gen = st.gen + 1; // playback rebuilds its per-entry copy (Song Sets)
 	st = std::move(s);
@@ -657,12 +743,11 @@ inline bool save_settings(const Settings &s)
 		if (c == 0)
 			o += L"; Song Sets: <id>.Early / .Final / .Special = Set 1; <id>.Set2.Early ... <id>.Set5.Special = Sets 2-5 (a missing\r\n"
 			     L"; line = unassigned: Set 1's song plays; \"default\" = the game's music); <id>.Set = 1..5 or Random (default 1)\r\n";
-		for (auto &st : kStages)
-		{
-			auto it = s.custom[c].find(st.id);
+		// one stage's lines; `id` = what the keys start with (the stage id, or a custom stage's name as a key)
+		auto lines = [&](int sid, const std::wstring &id, const std::wstring &title) {
+			auto it = s.custom[c].find(sid);
 			const StageSets ss = it == s.custom[c].end() ? StageSets{} : it->second;
-			const std::wstring id = std::to_wstring(st.id);
-			o += L"; " + std::wstring(st.name) + L"\r\n";
+			o += L"; " + title + L"\r\n";
 			if (ss.sel != 0)
 				o += id + L".Set=" + (ss.sel == kSetRandom ? std::wstring(L"Random") : std::to_wstring(ss.sel + 1)) + L"\r\n";
 			const char *const parts[3] = { "Early", "Final", "Special" };
@@ -671,7 +756,7 @@ inline bool save_settings(const Settings &s)
 				const std::wstring pre = id + (k ? L".Set" + std::to_wstring(k + 1) : L"") + L".";
 				for (int slot = 0; slot < 3; ++slot)
 				{
-					if ((slot == 1 && is_scene(st.id)) || (slot == 2 && !has_special(st.id))) // the character's song at match point
+					if ((slot == 1 && is_scene(sid)) || (slot == 2 && !has_special(sid))) // the character's song at match point
 						continue;
 					if (k > 0 && !ss.has[k][slot])
 						continue; // unassigned: no line
@@ -682,6 +767,24 @@ inline bool save_settings(const Settings &s)
 						o += pre + p + L"Volume=" + std::to_wstring(ss.set[k].vol(slot)) + L"\r\n";
 				}
 			}
+		};
+		for (auto &st : kStages)
+			lines(st.id, std::to_wstring(st.id), st.name);
+		// custom stages (a host's, e.g. T7 Ghost AI's Custom Stage Framework): by NAME, in their own section - every one
+		// that has anything assigned, listed by a host now or not
+		bool head = false;
+		for (auto &[sid, ss] : s.custom[c])
+		{
+			if (!is_custom(sid) || !(ss.sel != 0 || ss.customised()))
+				continue;
+			const std::wstring name = custom_name(sid);
+			if (name.empty())
+				continue;
+			if (!head)
+				o += L"\r\n[" + std::wstring(kPlaylistNames[kCustom1 + c]) + kCustomSection + L"]\r\n"
+				     L"; Custom stages (T7 Ghost AI's Custom Stage Framework), by name: <name>.Early / .Final ... as above\r\n",
+					head = true;
+			lines(sid, custom_key(name), name);
 		}
 	}
 	o += L"\r\n[Volume]\r\n";

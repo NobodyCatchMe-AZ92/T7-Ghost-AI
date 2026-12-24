@@ -1,5 +1,5 @@
 # Warmup sounds: <warmup animation> <frame> <sound event>. The frame counts from the warmup's first frame.
-# Placed with F1 > Testing Hotkeys > Warmup sound timing keys (Insert / Delete); frames can be fine-tuned here.
+# Placed with F1 > Debug Settings > Warmup sound timing keys (Insert / Delete); frames can be fine-tuned here.
 Katarina_Final 19 RES_BANK_WND_LT01
 Katarina_Final 58 RES_BANK_WND_MD02
 Katarina_Final 10 ltn_atk_s02

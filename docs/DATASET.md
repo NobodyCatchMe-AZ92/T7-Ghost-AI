@@ -24,7 +24,7 @@ combos/index.tsv                     file, date, characters, frames of each demo
 walls/walls_survey.txt.gz            the Practice wall-survey laps behind walls.txt
 ```
 
-Where it is: attached to the GitHub releases as `T7-Ghost-AI-dataset-<version>.zip` (unzip it anywhere). The
+Where it is: attached to the GitHub releases as `T7-Single-Player-Expansion-dataset-<version>.zip` (unzip it anywhere). The
 repository keeps its `manifest.tsv` and the zip's checksum in `dataset/`, so a copy can always be verified.
 
 `manifest.tsv` columns (tab separated): `seq file kind batch date char1 char2 player1 player2 round_ends sha256`.

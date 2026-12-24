@@ -6,8 +6,11 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <string>
+
+#include "MinHook.h"
 
 namespace jb {
 
@@ -21,6 +24,23 @@ constexpr uintptr_t kRoundsToWin = 0x34DF530;  // read by 0x6FCF70
 constexpr uintptr_t kWinsObj = 0x34CD4E0;      // returned by 0x248780: P1 wins +0x20, P2 wins +0x110
 
 inline uintptr_t g_exe = 0;
+// A host (T7 Ghost AI, its coexist.hpp) can stand in for the hook calls of the main-menu / playlist / file code, so that
+// these hooks and another mod's on the same game function get along: place a hook, switch it on, "is this game function
+// the code I know?" (memcmp's result), the game's call site for a hook's return address, and a wait before the first of
+// these hooks. The standalone never has a host: MinHook, memcmp and the return address as they are.
+struct HostHooks
+{
+	int (*create)(void *target, void *detour, void **orig);
+	int (*enable)(void *target);
+	int (*same)(const void *code, const void *want, size_t n);
+	void *(*caller)(void *return_address);
+	void (*before_hooks)();
+};
+inline const HostHooks *g_host_hooks = nullptr;
+inline MH_STATUS hk_create(void *t, void *d, void **o) { return g_host_hooks ? MH_STATUS(g_host_hooks->create(t, d, o)) : MH_CreateHook(t, d, o); }
+inline MH_STATUS hk_enable(void *t) { return g_host_hooks ? MH_STATUS(g_host_hooks->enable(t)) : MH_EnableHook(t); }
+inline int hk_same(const void *code, const void *want, size_t n) { return g_host_hooks ? g_host_hooks->same(code, want, n) : memcmp(code, want, n); }
+inline uintptr_t hk_caller(void *ra) { return uintptr_t(g_host_hooks ? g_host_hooks->caller(ra) : ra); }
 // Built into T7 Ghost AI (T7JB_EMBEDDED, 2026-11-22): the core hooks go in while the game loads its DLLs, before this
 // code is ready; until then they only pass the call on. The standalone hooks them when ready, so these start true.
 inline std::atomic<bool> g_io_ready{ true };  // music file open / read

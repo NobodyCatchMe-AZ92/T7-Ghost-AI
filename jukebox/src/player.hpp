@@ -349,6 +349,24 @@ inline float game_file_level_db(uint32_t m, bool pcm)
 		db = float(own);
 	return db;
 }
+// T7 Ghost AI v2.0 (2026-12-23, embedded copy only, like the fight song): a host's reader, asked for a file's bytes
+// before it is opened - the secret boss's song lives in the host's own packed file (src/machine_media.hpp)
+inline bool (*g_host_read)(const wchar_t *path, std::vector<uint8_t> &out) = nullptr;
+// a small text file next to a song ("<file> loops.txt"), from the host or the disk
+inline bool read_side_text(const std::wstring &p, std::string &out)
+{
+	std::vector<uint8_t> b;
+	if (g_host_read && g_host_read(p.c_str(), b))
+		return out.assign(b.begin(), b.end()), true;
+	FILE *f = _wfopen(p.c_str(), L"rb");
+	if (!f)
+		return false;
+	char buf[4096];
+	for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0 && out.size() < 65536;)
+		out.append(buf, n);
+	fclose(f);
+	return true;
+}
 inline std::shared_ptr<Track> load(const std::wstring &path)
 {
 	if (uint32_t m = game_media(path))
@@ -369,6 +387,9 @@ inline std::shared_ptr<Track> load(const std::wstring &path)
 		     t->rate, double(t->frames) / t->rate, double(t->loop_start) / t->rate, double(t->loop_end) / t->rate);
 		return t;
 	}
+	std::vector<uint8_t> data;
+	if (!(g_host_read && g_host_read(path.c_str(), data) && !data.empty()))
+	{
 	FILE *f = _wfopen(path.c_str(), L"rb");
 	if (!f)
 		return logf("player: cannot open %s", narrow(path).c_str()), nullptr;
@@ -382,11 +403,12 @@ inline std::shared_ptr<Track> load(const std::wstring &path)
 		return logf("player: %s is too large (%lld MB, limit 512 MB) - the game's music plays instead", narrow(path).c_str(),
 		            (long long)(n >> 20)), nullptr;
 	}
-	std::vector<uint8_t> data(n > 0 ? size_t(n) : 0);
+	data.resize(n > 0 ? size_t(n) : 0);
 	size_t got = data.empty() ? 0 : fread(data.data(), 1, data.size(), f);
 	fclose(f);
 	if (got != data.size() || data.empty())
 		return logf("player: cannot read %s", narrow(path).c_str()), nullptr;
+	}
 	auto t = std::make_shared<Track>();
 	t->path = path;
 	if (is_loose_wem(path)) // an ADPCM / PCM .wem of the user's (dev 119): decoded like the game's own
@@ -442,6 +464,30 @@ inline std::shared_ptr<Track> load(const std::wstring &path)
 			logf("player: Song Loops.txt: %s: LoopEnd not after LoopStart - looping the whole song", name.c_str());
 			t->loop_start = 0, t->loop_end = t->frames;
 		}
+	}
+	else if (std::string txt; read_side_text(path + L" loops.txt", txt)) // T7 Ghost AI v2.0 W6: "<file> loops.txt" next to it
+	{
+		for (size_t p0 = 0; p0 < txt.size();)
+		{
+			const size_t e = txt.find('\n', p0);
+			std::string l = txt.substr(p0, e == std::string::npos ? std::string::npos : e - p0 + 1);
+			p0 = e == std::string::npos ? txt.size() : e + 1;
+			const size_t eq = l.find('=');
+			if (eq == std::string::npos)
+				continue;
+			std::string k = l.substr(0, eq);
+			k.erase(0, k.find_first_not_of(" \t\xEF\xBB\xBF"));
+			if (_strnicmp(k.c_str(), "LoopStart", 9) == 0)
+				ls = parse_time(l.substr(eq + 1));
+			else if (_strnicmp(k.c_str(), "LoopEnd", 7) == 0)
+				le = parse_time(l.substr(eq + 1));
+		}
+		if (ls >= 0)
+			t->loop_start = (std::min)(uint64_t(std::llround(ls * t->rate)), t->frames - 1);
+		if (le > 0)
+			t->loop_end = (std::min)(uint64_t(std::llround(le * t->rate)), t->frames);
+		if (t->loop_end <= t->loop_start + t->rate / 10)
+			t->loop_start = 0, t->loop_end = t->frames;
 	}
 	logf("player: loaded %s: %u ch, %u Hz, %.2f s, loop %.3f .. %.3f s", narrow(path).c_str(), t->channels, t->rate,
 	     double(t->frames) / t->rate, double(t->loop_start) / t->rate, double(t->loop_end) / t->rate);

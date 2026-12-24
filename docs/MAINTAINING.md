@@ -1,4 +1,4 @@
-# Maintaining T7 Ghost AI
+# Maintaining T7 Single Player Expansion
 
 How to keep the mod going from this repository and the public dataset alone: add new players and characters,
 record combos and punishes, change the code, and publish a release. Memory layout, file formats and how every
@@ -11,6 +11,9 @@ feature works are in [TECHNICAL.md](TECHNICAL.md); the dataset in [DATASET.md](D
 - This repository (code, docs, `dist/`: default ini, wall maps, learned frame data, combo routes / punishes /
   taunts) and the dataset zip from the latest GitHub release (everything the profiles and frame data are built
   from). The latest release download has the same data ready to play.
+- The v2.0 content folders are not in the public repository (they are binary game content, not source): `dist/machine`,
+  `dist/skins`, `dist/lifebars` and the pictures and video of `dist/tournament`. Copy them from the latest release
+  download (`Win64\t7ghost\machine`, `skins`, `lifebars`, `tournament`) into `dist/` before packaging a release.
 
 ## Building
 
@@ -74,19 +77,42 @@ clean the installed copy and ship that: `py -I tools/release/clean_learned.py <i
 1. Version: `T7_VERSION_STR` in `src/main.cpp` and `VERSION` in `tools/write_ini.py` (letter = new Ghost data,
    number = new features), then `py -I tools/write_ini.py dist/t7ghost.ini`. CHANGELOG.md and `dist/README.txt`.
 2. `build.bat`, then check the public DLL has no dev hotkeys and no personal paths (`tools/release/pii_scan.py`).
-3. Package (one zip, two folders):
+3. Package: `py -I tools/release/package.py <ver> <out.zip>` builds exactly this list (one zip, no top folder:
+   it opens straight onto these files, zip `T7-Single-Player-Expansion-v<ver>.zip`, plus a file list next to it):
    ```
-   T7 Ghost Mod <ver>/  CHANGELOG.md, README.txt (dist/README.txt), README_Data_Recorders.txt, THIRD_PARTY_LICENSES.txt (dist),
+   (zip root)/  CHANGELOG.md, README.txt (dist/README.txt), README_Data_Recorders.txt, THIRD_PARTY_LICENSES.txt (dist),
+                        ADDONS.md (v2.0, docs/ADDONS.md: the add-on guide for players and makers),
                         Win64/dinput8.dll (build\public), Win64/t7ghost/ {t7ghost.ini (dist), framedata.txt, walls.txt,
                         learned_framedata.txt (cleaned), profiles/*.t7p + index.txt,
                         combos/ routes_*.txt punishes_*.txt taunts_*.txt (no *_candidates.txt),
                         combos/ also walls_*.txt (wall enders),
-                        warmup/ (dist/warmup: the *.bin animations, tuning.txt, camera_shots.txt, sounds.txt)},
+                        warmup/ (dist/warmup: the *.bin animations, tuning.txt, camera_shots.txt, sounds.txt),
+                        teambattle/ (v2.0, dist/teambattle: the Team Battle select's box and number PNGs,
+                        "Team Battle 8 boxes P1/P2.png", "Team Battle box numbers P1/P2.png"),
+                        tournament/ (v2.0, dist/tournament: ghost_players.txt, "Ghost Tournament Background.usm",
+                        pictures/README.txt, winner/ layout.txt + winner_text.png + every WINNER! artwork
+                        <Ghost profile name>.png / .jpg / .jpeg - all of it ships,
+                        pictures/ = every Ghost Player picture, ghost_players.txt = the real Ghost Players list),
+                        machine/ (v2.0, dist/machine: every file in it, unchanged; the mod writes further files there itself at
+                        run time - never ship those),
+                        skins/ (v2.0, dist/skins: one .pak per special skin - CHS, MIC, BRU, MIH, MOK, RAV .pak - plus the folders
+                        BRU\ and CHS\ with their own animations. Not in git; credits in README.txt),
+                        !ADD-ONs/ (v2.0: README.txt from dist/!ADD-ONs, and the pre-installed sample add-on
+                        "Fight Info (Sample Plugin)/" = the whole folder build\addon_plugins\ship\Fight Info (Sample Plugin):
+                        fight_info.dll, pack.txt, README.txt, source/ fight_info.c + t7ghost_addon.h;
+                         and "Hitspheres (Sample Plugin)/" = the whole folder build\addon_plugins\ship\Hitspheres
+                        (Sample Plugin): hitspheres.dll, pack.txt, README.txt, source/ hitspheres.c + t7ghost_addon.h
+                        (plugin interface 2). build.bat builds both; NOTHING from build\addon_plugins\dev ships;
+                        and "!!EXAMPLE_ADD-ONS/" = the whole folder build\addon_plugins\ship\!!EXAMPLE_ADD-ONS: the
+                        example add-ons for makers (sources addons\examples, made by build_samples.bat with the two
+                        example plugins built into it; the mod never reads the folder)},
                         Win64/Jukebox Songs/ (its note) and Win64/t7jukebox/Jukebox Background.usm (Jukebox Infinity)
+                        Win64/Custom Stage Framework/ (its note, dist/Custom Stage Framework - the mod does not create the folder);
+                        Win64/t7ghost/lifebars/ (dist/lifebars: lifebars.pak + .idx + items/; items.pak is made at run time)
    The Data Recorders are built into the mod since v1.4a (no separate DLLs). Jukebox Infinity's source is synced from
    its own project with tools/sync_jukebox.py before building.
    ```
-4. The dataset: zip it (`T7-Ghost-AI-dataset-<version>.zip`: `manifest.tsv`, `recordings/`, `combos/`, `walls/`),
+4. The dataset: zip it (`T7-Single-Player-Expansion-dataset-<version>.zip`: `manifest.tsv`, `recordings/`, `combos/`, `walls/`),
    copy its `manifest.tsv` to the repository's `dataset/` and write the zip's SHA-256 to `dataset/SHA256SUMS`,
    then attach both zips to the GitHub release and tag the repository. A copy on a long-term archive (Zenodo,
    Internet Archive) keeps the data safe even if the repository goes away.

@@ -10,7 +10,9 @@
 #pragma once
 #include <windows.h>
 #include <atomic>
+#include <map>
 #include <string>
+#include <cwctype>
 
 #include "MinHook.h"
 #include "common.hpp"
@@ -32,6 +34,14 @@ inline std::wstring video_path() { return g_dir + L"\\Jukebox Background.usm"; }
 
 using CreateFileWFn = HANDLE(WINAPI *)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
 inline CreateFileWFn g_cfw_orig = nullptr;
+// a host's redirect (T7 Ghost AI, 2026-11-24: the Ghost Tournament's red background in place of Online.usm while its
+// screen is up): one game .usm name -> a file, set / cleared by the host (embed_usm_redirect). Null in the standalone.
+inline std::mutex g_host_mx;
+inline std::wstring g_host_name, g_host_file;
+// a host's list of .usm files that exist only outside the game folder (T7 Ghost AI's Custom Stage Framework,
+// 2026-12-04: a stage mod's own preview movie, e.g. StageSelect_RP.usm in the stage's folder): lower-case file name
+// -> full path. Used only when the game folder has no such file (never shadows a game file). embed_usm_map.
+inline std::map<std::wstring, std::wstring> g_host_map;
 inline HANDLE WINAPI createfilew_hook(LPCWSTR name, DWORD acc, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp,
                                       DWORD flags, HANDLE tmpl)
 {
@@ -40,6 +50,29 @@ inline HANDLE WINAPI createfilew_hook(LPCWSTR name, DWORD acc, DWORD share, LPSE
 		size_t n = wcslen(name);
 		if (n > 4 && _wcsicmp(name + n - 4, L".usm") == 0)
 		{
+			{
+				std::lock_guard lk(g_host_mx);
+				const size_t hn = g_host_name.size();
+				if (hn && n > hn && _wcsicmp(name + n - hn, g_host_name.c_str()) == 0 && (name[n - hn - 1] == L'\\' || name[n - hn - 1] == L'/'))
+				{
+					logv("background: %s -> %s (host)", narrow(name).c_str(), narrow(g_host_file).c_str());
+					return g_cfw_orig(g_host_file.c_str(), acc, share, sa, disp, flags, tmpl);
+				}
+				if (!g_host_map.empty())
+				{
+					const wchar_t *slash = name + n;
+					while (slash > name && slash[-1] != L'\\' && slash[-1] != L'/')
+						--slash;
+					std::wstring key(slash);
+					for (wchar_t &c : key)
+						c = towlower(c);
+					if (auto it = g_host_map.find(key); it != g_host_map.end() && GetFileAttributesW(name) == INVALID_FILE_ATTRIBUTES)
+					{
+						logv("background: %s -> %s (host map)", narrow(name).c_str(), narrow(it->second).c_str());
+						return g_cfw_orig(it->second.c_str(), acc, share, sa, disp, flags, tmpl);
+					}
+				}
+			}
 			static const wchar_t kCarrier[] = L"Gallery.usm";
 			const size_t cn = wcslen(kCarrier);
 			bool carrier = n >= cn && _wcsicmp(name + n - cn, kCarrier) == 0 && (name[n - cn - 1] == L'\\' || name[n - cn - 1] == L'/');
