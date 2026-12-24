@@ -1,0 +1,6 @@
+name = Sample Plugin
+author = t7ghostauthor
+version = 0.1
+type = plugin
+screen_only = yes
+description = Sample plugin: one of every F1 widget, kept settings, a log line.

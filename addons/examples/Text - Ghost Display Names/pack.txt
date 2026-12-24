@@ -1,0 +1,5 @@
+name = Text - Ghost Display Names (example)
+author = t7ghostauthor
+version = 1.0
+type = Text
+description = Display names for the Ghosts of Leo (two, one picked per fight), Jin, Paul and Devil Jin.

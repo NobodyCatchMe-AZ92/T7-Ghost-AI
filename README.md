@@ -1,26 +1,73 @@
-# T7-Ghost-AI
-A mod project to improve the AI opponents in Tekken 7. An AI profile is built for each character from
-recorded data of real players' matches, so the AI behaves like real players: their movement, combo
-routes, favourite moves and overall strategy.
+# T7 Single Player Expansion
+(formerly **T7 Ghost AI** - the repository keeps its name.)
 
-## INTRODUCTION
-This mod is here to extend the playability of Tekken 7 far into the future - we all know Tekken 7's
-vanilla AI is arguably the weakest in the whole series and very boring to fight.
+A mod that overhauls Tekken 7's single player: **improved, challenging AI** trained on real player data, and brand
+new single player modes - **Ghost Battle, Ghost Tournament, Survival, Team Battle** and more. It also comes with a
+**Custom Stage Framework**, an **add-on system**, [Jukebox Infinity](https://tekkenmods.com/mod/7664) built in,
+secrets to unlock and special Game Modifier options.
 
-The mod works similarly to the Ghosts in Tekken 8: an AI profile is built for each character based on
-recorded data from the matches of real players. This makes the AI behave like real players in
-movements, combo routes, favourite moves, and overall strategy - with sharp execution on top: it
-punishes what it blocks, punishes your whiffs, confirms its hits and breaks throws.
+**Version 2.0a - Single Player Expansion** is the biggest update the mod has had: new game modes, custom stage
+slots, content to unlock, add-ons, new modifiers and smarter Ghosts. If you played v1.4b, this is a new mod.
 
-It also **learns you**. While you play, the Ghost notices your habits - how often you attack, how you
-get up, which of your moves it can punish or sidestep - and remembers them for next time, separately
-for every character you play.
+## GHOST AI
+The Ghost AI works like the Ghosts in Tekken 8: an AI profile is built for each character from recorded data of
+real players' matches - over 100 player profiles across 45 characters. This makes the AI behave like real players
+in movement, combo routes, favourite moves and overall strategy - with sharp execution on top: it punishes what it
+blocks, punishes your whiffs, confirms its hits and breaks throws.
 
-You can adjust the Ghost AI in real time during a match: press **F1** for the settings menu and, for
-example, set its reaction speed, its chance of breaking throws, or the chance it has to cheat and read
-your actual inputs rather than react to what it sees.
+- **Customize the AI in real time**: press **F1** for the Mod Menu and tune the Ghosts while you fight. Pick a
+  preset from Basic to Very Challenging, or change every aspect of the AI yourself.
+- **Realistic playstyles**: damaging combos, wall combos, strong punishment and real movement habits, all taken
+  from real matches.
+- **Learns on the fly**: while you play, the Ghost notices your habits - how often you attack, how you get up,
+  which of your moves it can punish or sidestep - and remembers them, separately for every character you play.
+- **Spatial and time awareness**: the Ghosts know the walls of every stage - custom stages included - and change
+  their strategy with their position on the stage and with the time left in the round.
 
-Video demonstration of Katarina's Ghost AI (work in progress): https://streamable.com/447xkg
+
+## NEW OFFLINE GAME MODES
+The main menu's Offline list is rebuilt. Every mode below is new, and all of them use the Ghost AI.
+
+- **Ghost Battle**: replaces Treasure Battle. Rank up your characters, earn customization items, and choose what
+  happens after every match: instant rematch, a new stage, the next opponent, or a specific opponent and stage.
+- **Ghost Tournament**: a tournament bracket against Ghost opponents. Watch the bracket fill in, fight your way to
+  the final, and win the tournament to unlock rewards.
+- **Survival**: Ghost after Ghost with one health bar. How many can you beat in a row?
+- **Team Battle**: pick a team of up to 8 characters on a new team select screen. The winner stays on and keeps
+  their health. **Team Battle VS Ghost** against a CPU team, or **VS Team Battle** against a friend offline.
+- **VS Ghost Opponent**: choose a specific CPU character to fight, played like a VS Battle.
+- **Ghost VS Ghost**: choose two characters and a stage, then watch their Ghosts fight.
+
+## CUSTOM STAGE FRAMEWORK
+Stage mods no longer have to replace each other: the Custom Stage Framework gives a stage mod **its own slot on the
+Stage Select screen**, extending Tekken 7 from 29 stages to as many as 43. Make a folder named after the stage, put
+the stage's `.pak` and a thumbnail picture inside, and it shows up in Stage Select with its own name and picture.
+The Ghosts learn the walls of custom stages, and each stage can have its own music in Jukebox Infinity.
+
+## ADD-ONS
+The mod can be extended by anyone: drop an add-on into one folder and switch it on or off in the F1 menu - no file
+replacing needed. Add-ons can be costume, HUD, lifebar and sound mods, extra Ghost data, Ghost Tournament players,
+AI presets, warmup animations, text changes, and **plugins** - small programs with their own F1 options. Two sample
+plugins come pre-installed with their source: **Hitspheres** (draws the characters' hurt areas and attacks in
+offline fights) and **Fight Info** (live fight data). [docs/ADDONS.md](docs/ADDONS.md) is the full guide for
+players and makers; the plugin interface is [addons/t7ghost_addon.h](addons/t7ghost_addon.h), the samples and one
+example of every add-on kind are in [addons/](addons/).
+
+## MORE FEATURES
+- **Game Modifiers**: warmup animations and cinematic camera angles at the start of each round, No Rage / No Screw
+  / No Power Crush / No Wall Bound, backdash and sidestep distance, health, and more (offline only).
+- **HUD & Screen Modifiers**: camera distance, lifebar HUD position and size, hide HUD elements, character names
+  over usernames, characters drawn in front of the HUD. They only change your own screen, so they work online too.
+- **Jukebox Infinity** built in: customize the game's music with your own mp3, wav and wem files, custom stages
+  included. It can be switched off without breaking the rest of the mod.
+- **Secrets**: there are rewards to earn in the new modes, and a few things hidden in the mod.
+
+## FOR MODDERS: RESEARCH NOTES
+Everything this project learned about Tekken 7 along the way is published here, to help other modders build their
+own projects: **[docs/research/](docs/research/README.md)** - 16 topic files on hooking the game, fight state and
+input, game modes and fight setup, the Scaleform UI and its screens, paks / tables / saves / sound, stages,
+characters and customization, custom skins, custom intro and win-pose scenes, new roster entries, movesets, a
+fully custom fighter, and running next to other mods. Corrections are welcome: open an issue.
 
 ## HELP THE MOD IMPROVE - COLLECT GHOST DATA AND SEND IT TO ME!
 I need help collecting DATA for the AI character profiles. What I could collect by myself is still very
@@ -30,8 +77,8 @@ Your data is anonymized - players are identified only by a code, never by a user
 default the mod merges all collected data for a character, no matter the player, into one big
 character profile.
 
-Data for the following missing characters is ESPECIALLY valuable: Kunimitsu, Anna, Geese, Leroy,
-Fahkumram, Lidia, Master Raven, Nina, Panda, Bob.
+Data for the following missing characters is ESPECIALLY valuable: Kunimitsu, Fahkumram, Lidia,
+Master Raven, Panda, Bob.
 
 There are two ways you can help me collect data:
 
@@ -60,15 +107,21 @@ observed by playing the replay back in-game.
 ## DOWNLOADING AND INSTALLING
 Available for download (see Releases):
 
-**T7 Ghost Mod 1.4a** - the Ghost AI with every Ghost (41 characters), with Jukebox Infinity and the
-Data Recorders built in. Drop the contents of its `Win64` folder into `TEKKEN 7\TekkenGame\Binaries\Win64`
-(next to the game exe), then play Ghost Battle (the reworked Treasure Battle), Arcade Battle, or Practice
-with the opponent set to "CPU" on "Ultra Hard". Press F1 to tune the Ghosts in real time. Its README.txt
-explains everything; CHANGELOG.md lists what changed. Updating from an older version: the mod file is now
-`dinput8.dll` - delete the old `version.dll` from the Win64 folder. The separate Data Harvester DLLs are
-no longer needed (the Data Recorders are in F1 > Data Volunteering).
+**T7-Single-Player-Expansion-v2.0a.zip** - the mod: the Ghost AI with every Ghost (45 characters), the new game
+modes, the Custom Stage Framework, the add-on system with its samples, Jukebox Infinity and the Data Recorders.
 
-**T7-Ghost-AI-dataset-v1.4a.zip** - the open Ghost dataset (see below).
+1. Open the zip.
+2. Copy the files inside its `Win64` folder into your own Tekken 7 install at `TEKKEN 7\TekkenGame\Binaries\Win64`
+   (next to the game exe).
+3. Launch the game and press **F1** for the Mod Menu.
+4. Set the CPU difficulty to ULTRA HARD in the Game Options, then pick any mode of the Offline menu, Arcade Battle
+   or Practice to fight the Ghost AI.
+
+Its README.txt explains everything; CHANGELOG.md lists what changed. Updating from T7 Ghost AI (v1.4b or older):
+install the same way, replacing the old files; keep your own `t7ghost\t7ghost.ini` if you want to keep your settings.
+If you still have a `version.dll` from before v1.1a in the Win64 folder, delete it.
+
+**T7-Single-Player-Expansion-dataset-v2.0a.zip** - the open Ghost dataset (see below).
 
 ### Please send all volunteered Ghost Data to the email address: DreamOfCasinoSoul@proton.me
 
@@ -116,7 +169,7 @@ See [docs/TECHNICAL.md](docs/TECHNICAL.md) for the memory layout, file formats, 
 Every Ghost is built from one public, anonymised dataset: every recorded match (saved replays and online
 matches), the Practice demonstrations behind the combo routes, punishes and taunts, and the wall-survey laps.
 Players are numbers only (P01, P02, ...) - no names, name codes, accounts or regions. It is attached to the
-GitHub releases as `T7-Ghost-AI-dataset-<version>.zip`; [dataset/manifest.tsv](dataset/manifest.tsv) lists
+GitHub releases as `T7-Single-Player-Expansion-dataset-<version>.zip` (`T7-Ghost-AI-dataset-<version>.zip` before v2.0a); [dataset/manifest.tsv](dataset/manifest.tsv) lists
 every recording with its checksum ([dataset/SHA256SUMS](dataset/SHA256SUMS) for the zip).
 
 From the dataset alone, the shipped profiles, frame data and wall maps can be rebuilt byte for byte, and new
@@ -126,6 +179,33 @@ needed to carry it on is here: [docs/MAINTAINING.md](docs/MAINTAINING.md) (how t
 
 ## What's new
 The full list of changes in every version is in [CHANGELOG.md](CHANGELOG.md).
+
+### What's new in v2.0a - Single Player Expansion
+- **Renamed** from "T7 Ghost AI" to "T7 Single Player Expansion" ("Ghost AI" stays the name of the AI itself).
+- **New offline game modes**: Ghost Tournament (single / double elimination, 3-7 Ghost Players, bracket and WINNER!
+  screens, rewards), Survival, Team Battle VS Ghost and VS Team Battle (teams of 1-8 on a new team select screen),
+  VS Ghost Opponent and Ghost VS Ghost.
+- **Custom Stage Framework**: stage mods in their own Stage Select slots (29 -> up to 43 stages); the Ghosts know the
+  walls of custom stages; music per custom stage.
+- **Add-ons**: one folder for extras, each with a checkbox in F1 - Ghost data, Ghost Tournament players, AI presets,
+  warmups, text, costume / HUD / lifebar / sound paks and plugins. Sample plugins Hitspheres and Fight Info.
+- **Rewards and secrets** in the new modes.
+- **HUD & Screen Modifiers**: Force Character Names over Usernames, Hide Ranks / Title Plates / Account Icons / Win
+  Counter, Draw characters in front of the HUD (all online friendly).
+- **Unranked Battles**, **Skip unlock popups**, protected and backed-up save files, an update check, and one switch
+  that turns the whole mod off or on (Single Player Expansion Enabled).
+- **Research notes for modders** in [docs/research/](docs/research/README.md).
+- The Ghost data is the same as v1.4b's, plus taunts for Nina and Anna (21 characters have taunts now).
+
+### What's new in v1.4b
+- **Four new Ghosts: Nina, Anna, Geese and Leroy** (45 characters, 84 recorded players), each with recorded combo
+  routes, punishes and a wall combo.
+- **More Ghost data** from two volunteers' online matches (Dragunov, Bryan, Kazuya, Paul, Law, Hwoarang, Alisa, Lili,
+  Jack-7 and more; new players for Kazumi, Lee, Xiaoyu and Nina). 645 combo routes, 251 punishes, 45 wall combos,
+  3771 moves of frame data.
+- **Re-recorded combos** for Julia (df+2, 1) and Zafina (df+2, ws1, 2).
+- Fixed: whiff punishes from a buffered input only did their first hit; a Ghost's own airborne move (Zafina's
+  Scarecrow 3+4) cut its combo; small healing moves (Eliza, Yoshimitsu, Lei) healed to full with the mod installed.
 
 ### What's new in v1.4a
 - **Wall combos**: every Ghost finishes wall splats with a recorded wall combo; combos that reach the wall carry you
@@ -281,8 +361,8 @@ The full list of changes in every version is in [CHANGELOG.md](CHANGELOG.md).
 
 | Path | What |
 |---|---|
-| `src/main.cpp` | the mod: loader thread, input hook, recorder, settings, hotkeys, Game Modifiers (incl. camera) |
-| `src/proxy_version.cpp`, `src/version.def`, `src/loader.hpp` | the `dinput8.dll` / `version.dll` proxy and its one-copy-per-process guard |
+| `src/main.cpp` | the mod: loader thread, input hook, recorder, settings, hotkeys, Game Modifiers (incl. camera); it includes every other `src/*.hpp` |
+| `src/proxy_multi.cpp`, `src/proxy.def`, `src/loader.hpp` | the `dinput8.dll` proxy (also `winmm` / `version` / `dsound` / `xinput1_3`) and its one-copy-per-process guard |
 | `src/brain.hpp`, `src/adapt.hpp` | the AI: profile playback, punishing, guarding, live adaptation, wall behaviour |
 | `src/walls.hpp` | wall maps: floors, wall breaks and live wall distances |
 | `src/overlay.hpp` | in-game settings panel (Dear ImGui on the game's D3D11 swap chain) |
@@ -297,12 +377,24 @@ The full list of changes in every version is in [CHANGELOG.md](CHANGELOG.md).
 | `src/warmup_sound.hpp` | warmup sounds and Good Morning (the game's own voice lines / sound effects) |
 | `src/jukebox_embed.hpp`, `jukebox/` | Jukebox Infinity built in: its own source (synced by `tools/sync_jukebox.py`) and dr_libs |
 | `src/t7.hpp`, `src/names.hpp` | Tekken 7 memory layout; player-name pseudonymisation |
+| `src/offline_menu.hpp`, `src/modes.hpp` | v2.0: the Offline menu's new entries; the modes' shared state and the mod's own progress file |
+| `src/mode_tournament.hpp`, `src/tourney_*.hpp`, `src/ghost_players.hpp` | Ghost Tournament: options, bracket, Ghost Players, screens, pause menu |
+| `src/team_select.hpp`, `src/team_hud.hpp`, `src/team_vs.hpp` | Team Battle: the team select screen, the team HUD, VS Team Battle |
+| `src/vs_ghost.hpp` | VS Ghost Opponent and Ghost VS Ghost |
+| `src/stages_*.hpp`, `src/stagelayout.hpp`, `src/stagetitle.hpp`, `src/stage_walls.hpp` | Custom Stage Framework: stage slots, Stage Select art, layout check, wall maps for custom stages |
+| `src/addons*.hpp`, `addons/` | the add-on system and plugin host; the plugin interface (`t7ghost_addon.h`), the sample plugins and the example add-ons |
+| `src/lifebars.hpp`, `src/unlocks.hpp`, `src/chests.hpp`, `src/notices.hpp` | lifebar items, rewards and their windows |
+| `src/skins*.hpp`, `src/moku_*.hpp`, `src/tkm_load.hpp` | special skins and the new roster entry (spoilers) |
+| `src/mode_secret*.hpp`, `src/secret_*.hpp`, `src/secret_*.inc`, `src/machine_media.hpp` | hidden content (spoilers) |
+| `src/hud_hide.hpp`, `src/cohud.hpp`, `src/underlay.hpp`, `src/gamemsg.hpp` | HUD & Screen Modifiers, characters in front of the HUD, the drawing layer under the game's UI, round messages |
+| `src/savesafe.hpp`, `src/update_check.hpp`, `src/coexist.hpp`, `src/t7plus.hpp` | save guard and backups, the update check, running next to other hooking mods |
 | `analysis/` | Python: load recordings (replay and live) or the dataset, build profiles, frame data and wall maps; combo routes and punishes from Practice demonstrations |
-| `tools/` | dataset intake (`add_recordings.py`), ini writer, wall-survey checker, replay auto-pilot, memory peek/sampler helpers; `tools/release/` learned-frame-data cleaner and privacy scan |
-| `docs/` | `TECHNICAL.md` (how everything works), `DATASET.md` (the open data), `MAINTAINING.md` (carrying the project on) |
+| `tools/` | dataset intake (`add_recordings.py`), ini writer, wall-survey checker, replay auto-pilot, memory peek/sampler helpers; `tools/release/` learned-frame-data cleaner, privacy scan and the release packager |
+| `docs/` | `research/` (the research notes for modders), `ADDONS.md` (the add-on guide), `TECHNICAL.md` (how the Ghost AI works), `DATASET.md` (the open data), `MAINTAINING.md` (carrying the project on) |
 | `dataset/` | the dataset's manifest and checksums (the recordings themselves are a release download) |
 | `dist/t7ghost.ini`, `dist/walls.txt`, `dist/learned_framedata.txt` | default settings, the stage wall maps and the learned punish windows shipped with releases |
 | `dist/README.txt`, `dist/README_Data_Recorders.txt`, `dist/THIRD_PARTY_LICENSES.txt` | the readmes and licences inside the download |
+| `dist/!ADD-ONs/`, `dist/Custom Stage Framework/`, `dist/teambattle/`, `dist/tournament/` | v2.0: the notes for the add-on and stage folders, the Team Battle select's pictures, the Ghost Players list and WINNER! layout. The mod's other content (models, lifebar paks, pictures, video) is binary game content and comes with the release download only |
 | `dist/combos/` | the recorded combo routes (`routes_<char>.txt`), punishes (`punishes_<char>.txt`), taunts (`taunts_<char>.txt`) and wall enders (`walls_<char>.txt`) |
 | `CHANGELOG.md` | what changed in each version |
 | `third_party/`, `jukebox/third_party/` | MinHook (BSD-2), Dear ImGui (MIT), dr_libs (public domain / MIT-0) |
@@ -312,7 +404,8 @@ The full list of changes in every version is in [CHANGELOG.md](CHANGELOG.md).
 Windows, Visual Studio 2022 (x64 tools). From the repo root:
 
 ```
-build.bat           -> build\dinput8.dll (dev build) and build\public\dinput8.dll (release build)
+build.bat           -> build\dinput8.dll (dev build) and build\public\dinput8.dll (release build),
+                       build\addon_plugins\ (the sample plugins and example add-ons)
 build_harvest.bat   -> build\harvest_replay\dinput8.dll and build\harvest_live\dinput8.dll
 ```
 
@@ -337,12 +430,15 @@ and `registry.json` private.
 
 ## License
 
-MIT - see [LICENSE](LICENSE). This covers the code and the Ghost dataset. Third-party code keeps its own
-license (`third_party/`).
+MIT - see [LICENSE](LICENSE). This covers the mod's own code and the Ghost dataset. Third-party code keeps its own
+license (`third_party/`), and third-party content keeps its makers' terms (the lifebar example in `addons/examples`
+is The13arracuda's, included with permission).
 
 ## Credits
 
-By t7ghostauthor. Made with AI assistance (Anthropic's Claude).
+By t7ghostauthor.
 Uses [MinHook](https://github.com/TsudaKageyu/minhook) and [Dear ImGui](https://github.com/ocornut/imgui)
 (licenses in `third_party/`). Memory-layout starting points from the TekkenBot project's notes.
+Unlockable lifebars / HUDs by The13arracuda and Sonny4546, special skins based on XPS models by Pedro-Croft,
+Tekken-XPS, dezmasman and victorselkovtsk - the full credits are in `dist/README.txt` (NOTES).
 Not affiliated with or endorsed by Bandai Namco. Tekken is a trademark of Bandai Namco Entertainment Inc.

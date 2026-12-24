@@ -1,0 +1,5 @@
+name = Ghost AI Presets (example)
+author = t7ghostauthor
+version = 1.0
+type = Ghost AI Presets
+description = Two presets: Tournament Level and Sleepy.

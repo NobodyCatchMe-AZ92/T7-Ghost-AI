@@ -1,0 +1,3 @@
+# <Character> or <Character>_<Situation>, then blend= cut= cutstart= pin= travel= (as the mod's own warmup\tuning.txt).
+# Without a line an animation gets the mod's defaults.
+Jin blend=24

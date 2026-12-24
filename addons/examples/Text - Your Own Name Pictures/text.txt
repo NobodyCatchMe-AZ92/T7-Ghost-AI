@@ -1,0 +1,4 @@
+; Example: your own name pictures (the gold .png files next to this file) - they are used in place of the pictures
+; the mod would draw. A picture needs no line here; this line gives Paul the matching name as text too.
+[characters]
+Paul = Phoenix

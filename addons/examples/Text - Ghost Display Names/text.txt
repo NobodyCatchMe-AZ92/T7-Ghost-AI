@@ -1,0 +1,10 @@
+; Example: display names for the Ghosts you fight in Ghost Battle, Survival and Team Battle (not the Ghost
+; Tournament - its Ghost Players have usernames of their own). Several lines for one character = one of them at
+; random per fight. The character may be written as the game does (Devil Jin) or as the mod's files do (DevilJin).
+
+[ghosts]
+Leo = Lion Heart
+Leo = Cave Explorer
+Jin = Kazama
+Paul = The Phoenix
+DevilJin = Wings of Doom

@@ -1,0 +1,6 @@
+name = Plugin - Hello (example)
+author = t7ghostauthor
+version = 1.0
+type = Plugin
+screen_only = yes
+description = The smallest plugin: a line of text and a button that counts (the count is kept).

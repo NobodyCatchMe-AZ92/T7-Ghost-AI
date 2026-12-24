@@ -1,0 +1,5 @@
+name = Text - Ghost Tournament Texts (example)
+author = t7ghostauthor
+version = 1.0
+type = Text
+description = The Ghost Tournament's own texts reworded as a "Ghost Cup"; one help line from the English file, one German file.

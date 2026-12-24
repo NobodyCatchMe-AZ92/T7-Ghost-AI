@@ -1,0 +1,62 @@
+; Example: the Ghost Tournament's own texts, reworded as a "Ghost Cup". The names on the left are listed in
+; ADDONS.md ("The Ghost Tournament's texts"); a text you leave out keeps the mod's English.
+; Every text here is worded differently from the mod's English, so each one is easy to spot.
+[tournament]
+; the Offline menu
+menu_entry = Ghost Cup
+menu_entry_help = Enter a cup against Ghost Players - knockout or two lives.
+
+; the start banner and the results screen
+banner_title = GHOST CUP
+results_title = GHOST CUP
+
+; the options window
+options_title = GHOST CUP
+type = Cup Format
+type_single = Knockout
+type_double = Two Lives
+type_help = Knockout: lose once and you are out. Two Lives: a second chance in the losers' bracket.
+simultaneous = Matches Side By Side
+on = Yes
+off = No
+ghosts = Rivals
+start = Begin the Cup
+start_help = Begin the Ghost Cup with these settings.
+
+; the bracket screen's button guide (keep <#decide> and <#cancel>: the game's button pictures)
+guide_my_match = <#decide> Fight!   <#cancel> Leave the Cup
+guide_spectate = <#decide> Watch the Ghosts   <#cancel> Leave the Cup
+guide_quit = <#cancel> Leave the Cup
+
+; the quit window
+quit_title = LEAVE THE GHOST CUP?
+quit_continue = Stay
+quit_leave = Leave the Cup
+
+; the System lines in the chat
+chat_start_single = Ghost Cup - knockout, {1} fighters.
+chat_result = {1}: {2} beats {3}, {4} to {5}.
+chat_your_match = {1}: you face {2}. Press A when you are ready.
+chat_spectate = Press A to watch {1} against {2}
+chat_out = You are out of the cup. Press B to leave.
+chat_champion = {1} takes the crown!
+round_1 = Opening Round
+final = Cup Final
+grand_final = Cup Final
+
+; the end of a tournament
+congratulations_title = GHOST CUP
+winner_stats = WON: {1}      LOST: {2}
+winner_tournaments = CUPS WON: {1}
+hint_continue = Onwards
+hint_main_menu = Back to the Menu
+hint_bracket = The Tree
+hint_results = The Table
+
+; the pause menu of a tournament fight
+pause_quit = Leave the Ghost Cup
+pause_quit_help = Leave the Ghost Cup and return to the Main Menu. The cup's progress is lost.
+pause_quit_ask = Leave the Ghost Cup?
+pause_skip_ask = Skip this Ghost match?
+
+chat_start_double = Ghost Cup - two lives, {1} fighters.

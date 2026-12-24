@@ -1,0 +1,3 @@
+; Used only while the game is set to German - and it wins over text.txt for the names it has.
+[characters]
+Julia = Michaela

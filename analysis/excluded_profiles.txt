@@ -2,3 +2,17 @@
 # on every rebuild. Reason after the #.
 Kazuya-P28  # plays poorly; diluted the merged Kazuya (author's call, 2026-10-19)
 Claudio-P39  # plays very poorly; muddied the merged Claudio (author's call, 2026-10-26)
+# batch09 (volunteer 3, Nina / Anna main): his online opponents of these characters are left out (author's call,
+# 2026-11-24: Paul, Jin, Gigas, Josie, Katarina, Negan, Devil Jin, Claudio, Julia - only these four had matches)
+# Paul put back (author 2026-11-28: include Paul in batch09) - his 28 opponent lines removed
+Gigas-P207
+Jin-P95
+Jin-P96
+Jin-P125
+Jin-P126
+Jin-P127
+Jin-P128
+Julia-P133
+# batch10 (volunteer 4): Fahkumram has one match only - no Ghost until more Fahkumram data arrives; then this
+# match joins it (author 2026-11-28). (Kunimitsu: his only match, live_20261126_012602, was not added - side unknown.)
+Fahkumram-P251

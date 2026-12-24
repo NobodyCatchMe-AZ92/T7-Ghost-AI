@@ -1,0 +1,14 @@
+; Example: other names for characters and stages. Left of the = is the game's name (capitals, spaces and
+; punctuation do not matter; any of the game's languages works), right is the new name.
+; The mod draws the name pictures too (Character Select, the lifebars, Stage Select's title) in the game's letters.
+
+[characters]
+Julia = Michelle
+Leo = Eleonore
+Kunimitsu = Kunoichi
+
+[stages]
+Mishima Dojo = Old Dojo
+G Corp. Helipad (Night) = G Corp Helipad 2
+; not a stage of the game: taken as the name of a STAGE MOD (as F1 > Custom Stage Framework shows it)
+Riverside Promenade = Riverside 2

@@ -1,0 +1,3 @@
+; used only while the game is set to English - wins over text.txt for the texts it has
+[tournament]
+ghosts_help = (English file) How many rivals enter the cup with you.

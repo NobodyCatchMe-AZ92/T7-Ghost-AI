@@ -1,0 +1,5 @@
+name = Warmups (example)
+author = t7ghostauthor
+version = 1.0
+type = Warmups
+description = Made from the mod's own animations, swapped around so you can tell they are the add-on's: Leo Round 1 = his Down animation, Leo Up = his Round 1 animation, Jin Round 1 = his Final Round animation with a hurt voice, and two Final Round animations for Jin (Calm, Wild).

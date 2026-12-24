@@ -1,0 +1,5 @@
+name = Text - Your Own Name Pictures (example)
+author = t7ghostauthor
+version = 1.0
+type = Text
+description = Gold name pictures: PHOENIX for Paul, MASK on King's lifebars, PLAYGROUND for Kinder Gym, THE LAB for the stage mod Laboratory.

@@ -1,0 +1,4 @@
+; used only while the game is set to German
+[tournament]
+ghosts_help = (Deutsche Datei) Wie viele Rivalen mit dir am Pokal teilnehmen.
+start = Pokal starten

@@ -1,0 +1,2 @@
+name = Crash Test 3 (crashes later)
+description = Test only: it starts fine and crashes the game 40 seconds later from its own thread. T7 Single Player Expansion cannot catch that; at the next start it must show the "did not close normally" note.

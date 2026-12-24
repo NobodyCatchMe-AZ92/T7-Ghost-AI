@@ -1,7 +1,92 @@
-# Changelog - T7 Ghost AI
+# Changelog - T7 Single Player Expansion (formerly T7 Ghost AI)
 
 Version numbers: the **number** changes when new features are added (v1.0a -> v1.1a), the **letter**
 changes when the Ghosts get new training data (v1.1a -> v1.1b).
+
+## v2.0a (2026-12-25) - Single Player Expansion
+The mod is renamed from "T7 Ghost AI" to **T7 Single Player Expansion**. "Ghost AI" stays the name of the AI itself;
+the `t7ghost` folder and `t7ghost.ini` keep their names. The Ghost data is the same as v1.4b's, plus two taunts
+(see More).
+
+### New offline game modes
+The main menu's Offline list now reads: Arcade Battle, Ghost Battle, Ghost Tournament, VS Ghost Opponent, Team Battle
+VS Ghost, Survival, VS Battle, VS Team Battle, Ghost VS Ghost, Practice.
+- **Ghost Tournament**: a tournament bracket against Ghost Players (each with a name, a picture and things to say).
+  Options: single or double elimination, 3-7 Ghost Players, Simultaneous Battles (the round's other matches are played
+  during yours; off = fought one by one, Ghost against Ghost, for you to watch). A bracket screen between the fights, a
+  WINNER! screen at the end, and rewards for winning.
+- **Survival**: Ghost after Ghost with one health bar; the menu shows your best streak.
+- **Team Battle VS Ghost**: a new team select screen - a team of 1-8 characters with their costumes, then the CPU's
+  team. One-round fights, the winner stays on with the health left plus a little, the last team standing wins.
+- **VS Team Battle**: Team Battle for two players on one PC.
+- **VS Ghost Opponent**: pick your side, your character, the CPU's character and costume and the stage, played like a
+  VS Battle. A character without a Ghost is played by the game's CPU at your Arcade difficulty. The result window's
+  Rematch row switches between the same stage and a new one.
+- **Ghost VS Ghost**: pick two characters and a stage, then watch their Ghosts fight.
+
+### Custom Stage Framework
+- Stage mods get **their own slot on the Stage Select screen** (14 Custom Slots: 29 -> up to 43 stages) instead of
+  replacing a stage. One folder per stage in `Win64\Custom Stage Framework`: the stage's `.pak`, optionally
+  `thumbnail.png` / `.jpg` and `title.png`. F1 > Custom Stage Framework lists the stages and how each is used.
+- The Ghosts know the walls of custom stages (wall maps are made from the stage's own files where needed).
+- Each custom stage can have its own music in the Jukebox.
+- Online: Custom Slots are never used; a stage used in place of its original stays on your screen online only when its
+  layout is the same.
+
+### Add-ons
+- **One folder for extras** (`Win64\t7ghost\!ADD-ONs`): a folder, a `.zip` or a single `.pak` / `.dll` / `.asi` per
+  add-on, each with a checkbox in F1 > Add-Ons. Types: Ghost Data, Ghost Tournament players, Ghost AI Presets (F1 can
+  save your own settings as one), Warmups, Text, Costumes / HUD / Sound / other `.pak` mods, Lifebars, and Plugins
+  (small programs with their own F1 options).
+- **Two sample plugins pre-installed**, with source: **Hitspheres** (draws where the fighters can be hit and their
+  attacks; offline only) and **Fight Info** (live fight data). `!ADD-ONs\!!EXAMPLE_ADD-ONS` has one example of every
+  kind. The guide for players and makers: `ADDONS.md`.
+
+### Rewards and secrets
+- The new modes have rewards to earn, and a few things are hidden in the mod. The mod's own progress is kept in
+  `t7ghost\progress.txt`.
+
+### More
+- **HUD & Screen Modifiers** (all online friendly, off by default): Force Character Names over Usernames, Hide Ranks,
+  Hide Title Plates, Hide Account Icons, Hide Win Counter, Draw characters in front of the HUD.
+- **Unranked Battles** (F1 > Ghost Battle Mode Settings): Ghost Battle, Survival, Ghost Tournament and Team Battle
+  without rank points, promotion or demotion matches.
+- **Skip unlock popups** (F1 > Ghost Battle Mode Settings): no windows for unlocked items; you still get everything.
+- **Save files protected and backed up**: the mod stops the game from writing a save before it has read it, and copies
+  your save files into `t7ghost\save_backups` at each start and while you play (F1 > Debug Settings > Enable Save
+  Backups).
+- **Update check** (F1 > Debug Settings > Check for updates, on by default): once per game start the mod asks GitHub
+  whether a newer release exists (one anonymous request, nothing about you is sent); F1 shows the answer at the top.
+- **Single Player Expansion Enabled** (the last row of F1): unticked, nothing of the mod runs from the next game start
+  except the F1 panel.
+- **Jukebox Infinity**: music per custom stage; a note in F1 on how to switch the Jukebox off if you prefer another
+  music mod.
+- **T7 Plus**: while T7 Plus runs next to the mod, F1 > Debug Settings > Full main menu with T7 Plus
+  (on by default) keeps the main menu's Offline entry, which T7 Plus' Clean Main Menu would remove.
+- **Taunts** for Nina and Anna (21 characters have taunts now).
+- The release zip has no top folder any more: it opens straight onto `Win64`, the readmes and `ADDONS.md`.
+
+### Fixes since v1.4b
+- The Health modifier only took effect from round 2 of a match; it now applies from round 1.
+- Closing the game on a result screen could leave it hanging (a flaw of the game itself).
+- Choose a specific Opponent and Stage: on a keyboard, Left on the Stage row stepped forward like Right.
+- A crash at Arcade Battle's last opponent with Warmup Cinematic Angles on (the lifebar fade-in).
+
+## v1.4b (2026-11-28)
+- **Four new Ghosts: Nina, Anna, Geese and Leroy** (45 characters), each with recorded combo routes (normal hit,
+  counter hit, low parry), punishes (standing and after a blocked low) and a wall combo. Nina's df+2 launch punish is
+  used within 2 m, her f+3, 3 farther away; Leroy's df+2, 1+2 only up close.
+- **More Ghost data** from two volunteers' online matches: Dragunov, Bryan, Kazuya, Paul, Law, Hwoarang, Alisa, Lili,
+  Jack-7 and more, and new players for Kazumi, Lee, Xiaoyu and Nina. Opponents from one volunteer's batch count as one
+  player per character.
+- **Re-recorded combos**: Julia's df+2, 1, Zafina's df+2 and ws1, 2; one more Paul combo. 645 combo routes, 251
+  punishes, 45 wall combos, 3771 moves of frame data.
+- Fixed: a Ghost punishing a whiffed move with a string recorded from a buffered input only did the first hit (Julia's
+  df+2, 1).
+- Fixed: a Ghost's own airborne move (Zafina's Scarecrow 3+4) was taken for being launched - her combos after it
+  stopped.
+- Fixed: moves that heal a little (Eliza's throw, Yoshimitsu's meditation, Lei's drinking taunt) healed to full health
+  with the mod installed.
 
 ## v1.4a (2026-11-22)
 - **Wall combos**: every Ghost (41 characters) now has a recorded wall combo. A Ghost that wall splats you finishes with

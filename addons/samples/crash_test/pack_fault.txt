@@ -1,0 +1,2 @@
+name = Crash Test 1 (fault)
+description = Test only: its start function crashes. T7 Single Player Expansion must catch it and switch it off.

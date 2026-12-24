@@ -1,0 +1,12 @@
+; Example of MISTAKES, on purpose - every line below gives a red line in F1, so you know what they mean.
+Julia = Before Any Section
+[characters]
+; not a character's name (left of the = is the GAME's name)
+Michelle = Julia
+; no = in the line
+Jin Kazama
+; not a section: only names can be changed, not the game's menus
+[menus]
+Options = Settings
+[ghosts]
+Nobody = Someone

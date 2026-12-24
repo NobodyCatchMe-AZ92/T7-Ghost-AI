@@ -1,0 +1,5 @@
+name = Hitspheres (Sample Plugin)
+author = t7ghostauthor
+version = 1.0
+type = plugin
+description = Shows where the fighters can be hit (their hurt areas, as see-through balls - the community's "hurtballs") and the attack lines of their moves, right on the fight. Tick Show P1 / Show P2 below. Offline only. It is also a working example of a plugin that draws on the screen; its source is in the "source" folder.

@@ -1,0 +1,6 @@
+name = Fight Info (Sample Plugin)
+author = t7ghostauthor
+version = 1.0
+type = plugin
+screen_only = yes
+description = A sample plugin that comes with T7 Single Player Expansion: a live readout of the fight (characters, health, positions, round, timer) right here in the F1 menu. Untick it or delete its folder if you do not want it. Its source is in the "source" folder.

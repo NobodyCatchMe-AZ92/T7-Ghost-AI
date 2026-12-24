@@ -1,0 +1,5 @@
+name = Text - Character and Stage Names (example)
+author = t7ghostauthor
+version = 1.0
+type = Text
+description = Julia, Leo and Kunimitsu, two stages and a stage mod get other names; Julia has a German name of her own.

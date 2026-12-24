@@ -1,0 +1,22 @@
+; Example Ghost AI presets. One [block] per preset; the block name is shown in F1 > Ghost AI Settings > Ghost AI
+; Preset. The lines are the Ghost AI Settings sliders, named as in t7ghost.ini's [ai] section. A line you leave out
+; takes the built-in Challenging preset's value.
+
+[Tournament Level]
+description = Human reactions, no input reading, but sharp guarding and punishing.
+reaction_frames = 13
+input_read_chance = 10
+guard_skill = 90
+decision_skill = 80
+punish_proficiency = 100
+
+[Sleepy]
+description = Slow to react and easy to open up.
+reaction_frames = 30
+input_read_chance = 0
+guard_skill = 20
+decision_skill = 20
+adapt = 0
+throw_break_chance = 0
+punish_proficiency = 10
+combo_style = 0

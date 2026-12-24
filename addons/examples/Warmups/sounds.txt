@@ -1,0 +1,3 @@
+# <Character>_<Situation> <frame> <sound event> - an add-on animation plays only its own sounds.
+# Jin's hurt voice half a second (30 frames) into his Round 1 animation:
+Jin_Round1 30 _s_jin_dmg06

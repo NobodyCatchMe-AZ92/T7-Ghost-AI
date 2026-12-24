@@ -1,0 +1,2 @@
+name = Crash Test 2 (game closes)
+description = Test only: it ends the game while starting. T7 Single Player Expansion must switch it off at the next game start.

@@ -1,0 +1,5 @@
+name = Lifebar - Tekken 6 BR Reborn HUD (example)
+author = The13arracuda
+version = 1.0
+type = Lifebars
+description = The Tekken 6: Bloodline Rebellion lifebars and HUD, as a lifebar you equip in Player Customization.

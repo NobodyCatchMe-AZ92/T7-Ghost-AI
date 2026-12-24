@@ -1,2 +1,4 @@
 # Taunts to drop (analysis/taunts.py): -<character> <recording> <KO frame>   # why
 -Feng combo_20261019_201855 1928   # first Feng taunt; the author redid it at the end
+-Anna combo_20261225_060029 438   # first Anna take; the author uses only the last one (combo_20261225_060130)
+-Anna combo_20261225_060057 1066   # second Anna take; same

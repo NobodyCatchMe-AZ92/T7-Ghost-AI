@@ -1,0 +1,5 @@
+name = Text - Mistakes (example)
+author = t7ghostauthor
+version = 1.0
+type = Text
+description = Common mistakes on purpose - look at the red and orange lines F1 shows for it.

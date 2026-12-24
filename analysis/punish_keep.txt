@@ -35,3 +35,6 @@ Marduk low_block 15 1678 nolaunch   # ws4 on -13 lows: knocks down, nothing comb
 ArmorKing block 15 1516 strict=1800       # uf+4 whiffs after far pushback: only from 1.80 or closer; otherwise f+2,1 (author, 2026-10-26)
 ArmorKing low_block 15 1516 strict=1800   # uf+4 after a low: the same 1.80 limit; otherwise 4
 Law block 15 1621,1623,1624         # 3+4,4 launch on -14 (author: his 14f launching punish; 3 attempts split over two groups, 2026-11-22)
+Nina block 15 1684 strict=2000     # df+2: her 15f launch within 2 m (author, 2026-11-28: preferred up to 2 m); farther: f+3,3 (14f)
+Leroy block 15 1684,1685,1686 strict  # df+2,1+2: 15f only up close (16f at long range) - otherwise his 14f 1+2 string (author, 2026-11-28)
+Leroy block 10 1615,1623,1626      # 1,2,4: his -10 punish, done twice (2026-11-28)

@@ -1,0 +1,5 @@
+name = Ghost Data (example)
+author = t7ghostauthor
+version = 1.0
+type = Ghost Data
+description = One more Ghost for Leo (Leo-P999, a copy of the mod's Leo-P58) and one combo route for him.
