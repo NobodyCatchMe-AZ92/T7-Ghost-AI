@@ -1,4 +1,4 @@
-Third-party software included in dinput8.dll (T7 Ghost AI, with Jukebox Infinity built in)
+Third-party software included in dinput8.dll (T7 Single Player Expansion, with Jukebox Infinity built in)
 ========================================================================================
 
 MinHook - The Minimalistic API Hooking Library for x64/x86

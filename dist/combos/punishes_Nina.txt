@@ -1,0 +1,9 @@
+# Nina punishes (analysis/punishes.py; kept = done 3+ times, not cut short)
+# kind needed_window punisher hits damage frames lead press reach open launches | moves id@frame(*=hit) | inputs held:frames | damage frames | notation
+char 28
+block 10 1575 2 24 29 10 6 1536 10 0 | 1575@0* 1581@12* | 0:6,16384:5,0:3,8192:6,0:19 | 9,28 | 1, 4  # P1 x3
+block 12 1644 2 32 41 10 6 1457 10 0 | 1644@0* 1645@13* | 0:4,4:2,16388:4,16384:1,0:2,8192:5,0:33 | 11,40 | b+1, 4  # P2 x3
+block 14 1632 2 30 25 10 7 2059 10 1 | 1632@0* 1635@15* | 0:1,8:6,4104:3,8:5,4104:4,8:8,0:8 | 13,24 | f+3, f+3  # P3 x3
+block 15 1684 1 12 15 10 4 -2000 10 1 | 1684@0* | 10:4,32778:4,10:4,32778:6,10:4,2:2,0:1 | 14 | df+2  # P4 x3
+low_block 11 1713 1 15 11 10 7 1675 10 0 | 1713@0* | 6:2,2:1,0:4,8192:6,0:8 | 10 | 4  # P5 x3
+low_block 15 1705 1 15 15 10 6 1504 10 1 | 1705@0* | 2:1,0:5,32768:4,0:15 | 14 | 2  # P6 x3

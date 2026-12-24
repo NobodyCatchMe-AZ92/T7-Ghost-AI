@@ -1,0 +1,26 @@
+CUSTOM STAGE FRAMEWORK - THE STAGE MODS FOLDER
+==============================================
+
+This file is only a guide. You can delete it - the mod does not need it.
+
+
+WHAT GOES HERE
+--------------
+Put stage mods in this folder (TEKKEN 7\TekkenGame\Binaries\Win64\Custom Stage Framework),
+ONE FOLDER PER STAGE. The folder's name is the stage's name on the Stage Select screen.
+
+  Custom Stage Framework\
+      My Stage\
+          MyStage_P.pak      the stage mod's .pak file(s), as downloaded
+          thumbnail.png      optional: the picture on Stage Select (.png / .jpg / .jpeg)
+          title.png          optional: the stage's title picture (fitted inside 872 x 104)
+
+Without a title picture, the title is made from the folder's name in the game's own lettering.
+Don't keep the same stage mod in ~mods as well (F1 warns when a ~mods pak replaces the same stage).
+
+
+USING THEM
+----------
+Press F1 > Custom Stage Framework: it lists every stage found and lets you choose how each one is used -
+replacing the stage it was made for, or as a stage with its own slot on the Stage Select screen.
+Press Rescan there after adding or removing a stage.

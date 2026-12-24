@@ -1,11 +1,11 @@
-T7 Ghost AI - Data Recorders  (by t7ghostauthor)
+T7 Single Player Expansion - Data Recorders  (by t7ghostauthor)
 ==================================================
 
 Thank you for helping! The Data Recorders record Tekken 7 fight data so the Ghosts can learn how real
 players play. They ONLY READ the game's fight state while recording: they do not change inputs and
 never write into the game or your save files.
 
-Since v1.4 the Data Recorders are built into the T7 Ghost AI mod - there are no separate recorder files
+Since v1.4 the Data Recorders are built into the T7 Single Player Expansion mod - there are no separate recorder files
 to install any more. Open the mod's panel (F1) > Data Volunteering (optional):
 
   LIVE Match Data Recorder   - records ONLINE matches while you play or spectate them (ranked,
