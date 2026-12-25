@@ -26,8 +26,11 @@ cl /nologo /std:c++20 /O2 /MT /EHsc /W3 /bigobj /DUNICODE /D_UNICODE /DWIN32_LEA
 echo built build\dinput8.dll
 rem public build (T7_PUBLIC): AI + learning + settings panel only, no recorders/traces/dev hotkeys, no debug symbols
 if not exist build\public mkdir build\public
+rem version information for the public DLL only (src\version.rc). Do NOT add /RELEASE to the link line: a filled-in PE
+rem checksum made Microsoft's scanner flag every test build as a trojan (2026-12-26); an empty one does not.
+rc /nologo /fo build\public\version.res src\version.rc || exit /b 1
 cl /nologo /std:c++20 /O2 /MT /EHsc /W3 /bigobj /DNDEBUG /DT7_PUBLIC /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX %INC% ^
-   src\main.cpp src\proxy_multi.cpp %OBJS% build\public\jb\main.obj build\public\jb\decoders.obj ^
+   src\main.cpp src\proxy_multi.cpp %OBJS% build\public\jb\main.obj build\public\jb\decoders.obj build\public\version.res ^
    /Fobuild\public\ /LD /Fe:build\public\dinput8.dll ^
    /link /DEF:src\proxy.def /OPT:REF /OPT:ICF %LIBS% || exit /b 1
 echo built build\public\dinput8.dll

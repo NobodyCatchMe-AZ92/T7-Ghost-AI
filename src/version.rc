@@ -1,0 +1,32 @@
+// Version information of the public dinput8.dll: says what the file is and who made it (file properties > Details).
+// Some virus scanners guess "trojan" more readily at a new DLL that has no such block. Keep the wording plain - do not
+// name other companies in it. Keep the numbers in step with T7_VERSION_STR (main.cpp): letter a = .1, b = .2 ...
+#include <winver.h>
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 2,0,1,0
+ PRODUCTVERSION 2,0,1,0
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_DLL
+ FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "t7ghostauthor"
+            VALUE "FileDescription", "T7 Single Player Expansion (TEKKEN 7 mod)"
+            VALUE "FileVersion", "2.0a"
+            VALUE "InternalName", "T7 Single Player Expansion"
+            VALUE "LegalCopyright", "t7ghostauthor, MIT licence"
+            VALUE "OriginalFilename", "dinput8.dll"
+            VALUE "ProductName", "T7 Single Player Expansion"
+            VALUE "ProductVersion", "2.0a"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

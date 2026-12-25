@@ -74,7 +74,7 @@ clean the installed copy and ship that: `py -I tools/release/clean_learned.py <i
 
 ## Releasing
 
-1. Version: `T7_VERSION_STR` in `src/main.cpp` and `VERSION` in `tools/write_ini.py` (letter = new Ghost data,
+1. Version: `T7_VERSION_STR` in `src/main.cpp`, the numbers in `src/version.rc` and `VERSION` in `tools/write_ini.py` (letter = new Ghost data,
    number = new features), then `py -I tools/write_ini.py dist/t7ghost.ini`. CHANGELOG.md and `dist/README.txt`.
 2. `build.bat`, then check the public DLL has no dev hotkeys and no personal paths (`tools/release/pii_scan.py`).
 3. Package: `py -I tools/release/package.py <ver> <out.zip>` builds exactly this list (one zip, no top folder:

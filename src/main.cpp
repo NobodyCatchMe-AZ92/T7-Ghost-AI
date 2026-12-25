@@ -2433,11 +2433,31 @@ DWORD WINAPI worker(void *)
 
 }
 
+// 2026-12-26: the mod only ever starts inside TEKKEN 7. Loaded by any other program (the file dropped into another game's
+// folder, a tool that opens DLLs, a virus scanner's test machine) it used to do its whole start-up there: place a hook on a
+// Windows function, create t7ghost\ with a log, start a thread and show the "version not supported" message - which is
+// what a scanner calls DLL hijacking. Now it stays a plain forwarder there: no hook, no file, no thread, no message.
+// TEKKEN 7 = the game's exe name (any version: an older build still gets the message) or the supported build's stamp.
+static bool host_is_tekken7()
+{
+	if (t7::exe_stamp() == t7::kExeStamp)
+		return true;
+	wchar_t exe[MAX_PATH] = {};
+	GetModuleFileNameW(nullptr, exe, MAX_PATH);
+	const wchar_t *base = exe;
+	for (const wchar_t *c = exe; *c; ++c)
+		if (*c == L'\\' || *c == L'/')
+			base = c + 1;
+	return _wcsicmp(base, L"TekkenGame-Win64-Shipping.exe") == 0;
+}
+
 BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID)
 {
 	if (reason == DLL_PROCESS_ATTACH)
 	{
 		DisableThreadLibraryCalls(mod);
+		if (!host_is_tekken7())
+			return TRUE;
 		// installed under two names (dinput8.dll, version.dll, winmm.dll, ...): only the first copy starts; an old version.dll of
 		// ours next to this dinput8.dll would run too - stay off and say so
 		if (!loader::first_in_process())
