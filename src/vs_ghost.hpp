@@ -542,6 +542,62 @@ int on_answer(int r) // the result window's answer: 0 Rematch, 1 Simple Select, 
 	return r; // (Return to Main Menu: the run ends when the game gives the controllers back, restore_hook)
 }
 
+// ---- the player's own Controller Setup (2026-12-26, author + a player: LT = 1+2+3+4 and RT = Rage Art did nothing here).
+// The save keeps the Controller Setup three times per controller (profile +0x9DF8, [controller * 8 + kind] * 0x3C): kind 0 = the
+// one-player modes, 1 / 2 = VS Battle's player 1 / 2. VS's flow applies 1 and 2 when it starts (0x3E6880), so the player got
+// VS's set (the game's default unless changed inside VS). In our mode the player's controller gets the one-player set (that of
+// controller 0, the one every one-player mode uses), and the Controller Setup screen shows and changes that set for them.
+// VS's own sets are neither used nor changed; the main menu's scene applies the one-player set again by itself (0x3E8672).
+constexpr uintptr_t kSetApply = 0x2AE310, kSetLoad = 0x491590, kSetSave = 0x491E20, kPlayerInfos = 0x3D65E0, kPlayerOfSide = 0x3D66E0;
+constexpr uintptr_t kSetTable = 0x9DF8, kSetFlag = 0x10198, kInfoFlag = 0xC1E0; // the flag: one byte per kind, copied to the player's info
+bool own_setup(int ctrl, int kind) { return (g_armed || g_run) && !g_spectate && ctrl == g_side && (kind == 1 || kind == 2); }
+using SetApplyFn = void(__fastcall *)(uintptr_t, int, int);
+using SetLoadFn = int(__fastcall *)(uintptr_t, int, int, uint32_t);
+using SetSaveFn = void(__fastcall *)(uintptr_t, int, int, uint32_t, int);
+SetApplyFn g_set_apply_orig = nullptr;
+SetLoadFn g_set_load_orig = nullptr;
+SetSaveFn g_set_save_orig = nullptr;
+void __fastcall set_apply_hook(uintptr_t table, int kind, int ctrl)
+{
+	if (!table || !own_setup(ctrl, kind))
+		return g_set_apply_orig(table, kind, ctrl);
+	// the function reads table[ctrl * 8 + kind]: moved so that this is entry 0
+	g_set_apply_orig(table - uintptr_t(ctrl * 8 + kind) * 0x3C, kind, ctrl);
+	uint8_t flag = 0;
+	fn<uintptr_t(__fastcall *)()>(kPlayerInfos)();
+	const uintptr_t info = fn<uintptr_t(__fastcall *)(uintptr_t, int)>(kPlayerOfSide)(0, ctrl);
+	if (info && t7::rd(table - kSetTable + kSetFlag, flag))
+		*reinterpret_cast<volatile uint8_t *>(info + kInfoFlag) = flag;
+	int32_t type = -1, vs = -1;
+	t7::rd(table, type), t7::rd(table + uintptr_t(ctrl * 8 + kind) * 0x3C, vs);
+	logf("vsgo: the player's one-player Controller Setup (type %d) on controller %d, not VS Battle's (type %d)", type, ctrl, vs);
+}
+int __fastcall set_load_hook(uintptr_t screen, int ctrl, int kind, uint32_t field)
+{
+	const bool own = own_setup(ctrl, kind);
+	return g_set_load_orig(screen, own ? 0 : ctrl, own ? 0 : kind, field);
+}
+void __fastcall set_save_hook(uintptr_t screen, int ctrl, int kind, uint32_t field, int value)
+{
+	const bool own = own_setup(ctrl, kind);
+	if (own && field == 0)
+		logf("vsgo: Controller Setup changed - kept as the player's one-player setup (type %d)", value);
+	g_set_save_orig(screen, own ? 0 : ctrl, own ? 0 : kind, field, value);
+}
+void install_setup()
+{
+	static const uint8_t pa[] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x41, 0x56, 0x41, 0x57 },
+		ps[] = { 0x44, 0x89, 0x4C, 0x24, 0x20, 0x44, 0x89, 0x44, 0x24, 0x18, 0x89, 0x54, 0x24, 0x10, 0x48, 0x89, 0x4C, 0x24, 0x08, 0x48 };
+	void *a = reinterpret_cast<void *>(t7::exe_base() + kSetApply), *l = reinterpret_cast<void *>(t7::exe_base() + kSetLoad),
+		 *s = reinterpret_cast<void *>(t7::exe_base() + kSetSave);
+	const bool ok = !coex::cmp(a, pa, sizeof pa) && !coex::cmp(l, ps, sizeof ps) && !coex::cmp(s, ps, sizeof ps) &&
+		MH_CreateHook(a, reinterpret_cast<void *>(&set_apply_hook), reinterpret_cast<void **>(&g_set_apply_orig)) == MH_OK &&
+		MH_CreateHook(l, reinterpret_cast<void *>(&set_load_hook), reinterpret_cast<void **>(&g_set_load_orig)) == MH_OK &&
+		MH_CreateHook(s, reinterpret_cast<void *>(&set_save_hook), reinterpret_cast<void **>(&g_set_save_orig)) == MH_OK &&
+		MH_EnableHook(a) == MH_OK && MH_EnableHook(l) == MH_OK && MH_EnableHook(s) == MH_OK;
+	logf("vsgo: the player's own Controller Setup in VS Ghost Opponent %s", ok ? "ready" : "OFF (unexpected code)");
+}
+
 void install()
 {
 	struct H { uintptr_t rva; std::vector<uint8_t> pro; void *hook; void **orig; };
@@ -564,6 +620,7 @@ void install()
 		ok = ok && MH_EnableHook(reinterpret_cast<void *>(t7::exe_base() + h.rva)) == MH_OK;
 	if (ok)
 	{
+		install_setup();
 		offmenu::g_on_vs_ghost = &on_menu_confirm;
 		offmenu::g_on_gvg = &on_gvg_confirm;
 		offmenu::g_vsgo_off = [] { stop("another Offline entry was confirmed"); };

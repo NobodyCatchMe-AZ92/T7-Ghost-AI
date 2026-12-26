@@ -1,7 +1,29 @@
 # Changelog - T7 Single Player Expansion (formerly T7 Ghost AI)
 
 Version numbers: the **number** changes when new features are added (v1.0a -> v1.1a), the **letter**
-changes when the Ghosts get new training data (v1.1a -> v1.1b).
+changes when the Ghosts get new training data or for a release of fixes (v1.1a -> v1.1b).
+
+## v2.0b (2026-12-26) - Fixes
+A release of fixes for v2.0a. The Ghost data and your settings, unlocks and progress stay as they are.
+
+### Fixes
+- **Crash after a reward chest**: once a hidden reward's chest had opened in Ghost Battle, leaving for the main menu or
+  closing the game could crash it.
+- **Missing unlock window**: a reward's chest could open without the window that says what was unlocked (the reward itself
+  was always given).
+- **VS Ghost Opponent ignored your button setup**: buttons set to combinations (1+2+3+4, Rage Art, ...) did nothing,
+  because the game keeps a separate Controller Setup for VS Battle and the mode used that one. It now uses your
+  single player setup on either side, and changes made in its pause menu are kept there. VS Battle's own setups are
+  not touched.
+- **Custom Stage Framework**:
+  - A stage mod with a large thumbnail picture covered part of the Stage Select grid; it is now fitted to its cell.
+  - Stage Select froze on a custom stage whose preview movie (`.usm`) was missing; it now shows a still picture.
+  - Stage mods packed in compressed `.pak` files showed another stage's pictures; they now show their own.
+- The mod now starts only inside Tekken 7 itself, never in another program that loads its DLL. This was behind a false
+  alarm from Kaspersky (the later v2.0a download already had this fix).
+
+### More
+- Ghost Tournament: new WINNER! artwork for Josie.
 
 ## v2.0a (2026-12-25) - Single Player Expansion
 The mod is renamed from "T7 Ghost AI" to **T7 Single Player Expansion**. "Ghost AI" stays the name of the AI itself;

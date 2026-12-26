@@ -346,37 +346,144 @@ void dxt_alpha(const uint8_t px[16][4], uint8_t *out)
 	memcpy(out + 2, &idx, 6);
 }
 
-// the template texture (a renamed copy, one mip, inline pixels) gets the picture; false = not a format handled here
-// the reverse: a DXT1 / DXT5 texture's W x H mip -> BGRA (the mod's own still, for its still preview movie)
-bool get_picture(const std::vector<uint8_t> &f, UINT W, UINT H, std::vector<uint8_t> &bgra, std::string &why)
+// the largest inline mip of a DXT1 / DXT5 / B8G8R8A8 / BC7 texture: its size and where its pixels are (after a mip's
+// pixels come its width and height; checked against the byte count of the format)
+bool find_mip(const std::vector<uint8_t> &f, UINT &W, UINT &H, size_t &at, char &fmt)
 {
-	bool dxt1 = false, dxt5 = false;
-	{
-		const std::string s(f.begin(), f.end());
-		dxt1 = s.find("PF_DXT1") != std::string::npos, dxt5 = s.find("PF_DXT5") != std::string::npos;
-	}
-	if (dxt1 == dxt5)
-		return why = "still format (not DXT1 / DXT5)", false;
-	const size_t bw = (W + 3) / 4, bh = (H + 3) / 4, need = bw * bh * (dxt5 ? 16 : 8);
+	const std::string s(f.begin(), f.end());
+	const bool d1 = s.find("PF_DXT1") != std::string::npos, d5 = s.find("PF_DXT5") != std::string::npos;
+	const bool raw = s.find("PF_B8G8R8A8") != std::string::npos, b7 = s.find("PF_BC7") != std::string::npos;
+	if (int(d1) + int(d5) + int(raw) + int(b7) != 1)
+		return false;
+	fmt = d1 ? '1' : d5 ? '5' : raw ? 'r' : '7';
+	W = H = 0;
 	for (size_t q : bulk_fields(f, 0, f.size()))
 	{
-		int32_t size = 0;
-		memcpy(&size, &f[q - 4], 4);
-		if (size_t(size) != need || q + 8 + need > f.size())
+		const int32_t size = rd_i32(f, q - 4);
+		if (size <= 0 || q + 8 + size_t(size) + 8 > f.size())
 			continue;
-		bgra.assign(size_t(W) * H * 4, 255);
-		const uint8_t *src = &f[q + 8];
-		for (size_t by = 0; by < bh; ++by)
-			for (size_t bx = 0; bx < bw; ++bx)
+		const int32_t w = rd_i32(f, q + 8 + size_t(size)), h = rd_i32(f, q + 12 + size_t(size));
+		if (w <= 0 || h <= 0 || w > 8192 || h > 8192)
+			continue;
+		const size_t need = raw ? size_t(w) * h * 4 : size_t((w + 3) / 4) * ((h + 3) / 4) * (d1 ? 8 : 16);
+		if (size_t(size) == need && size_t(w) * h > size_t(W) * H)
+			W = UINT(w), H = UINT(h), at = q + 8;
+	}
+	return W != 0;
+}
+
+// BGRA w x h -> W x H (the whole picture, each new pixel = the average of the area it covers)
+std::vector<uint8_t> resize_bgra(const std::vector<uint8_t> &in, UINT w, UINT h, UINT W, UINT H)
+{
+	std::vector<uint8_t> out(size_t(W) * H * 4);
+	for (UINT y = 0; y < H; ++y)
+		for (UINT x = 0; x < W; ++x)
+		{
+			const double x0 = double(x) * w / W, x1 = double(x + 1) * w / W, y0 = double(y) * h / H, y1 = double(y + 1) * h / H;
+			double sum[4] = {}, area = 0;
+			for (UINT sy = UINT(y0); sy < h && sy < y1; ++sy)
+				for (UINT sx = UINT(x0); sx < w && sx < x1; ++sx)
+				{
+					const double a = (std::min(x1, sx + 1.0) - std::max(x0, double(sx))) * (std::min(y1, sy + 1.0) - std::max(y0, double(sy)));
+					if (a <= 0)
+						continue;
+					const uint8_t *px = &in[(size_t(sy) * w + sx) * 4];
+					for (int c = 0; c < 4; ++c)
+						sum[c] += a * px[c];
+					area += a;
+				}
+			for (int c = 0; c < 4; ++c)
+				out[(size_t(y) * W + x) * 4 + c] = uint8_t(area > 0 ? std::min(255.0, sum[c] / area + 0.5) : 0);
+		}
+	return out;
+}
+
+// BC7 pixels -> BGRA, decoded by the graphics driver on a small device of our own (the game's is not touched): a compute
+// shader copies the texture's texels as they are (no sRGB step). Season 4 pictures and some mods use BC7.
+bool decode_bc7(const uint8_t *src, UINT w, UINT h, std::vector<uint8_t> &bgra)
+{
+	const UINT aw = (w + 3) & ~3u, ah = (h + 3) & ~3u;
+	ID3D11Device *dev = nullptr;
+	ID3D11DeviceContext *ctx = nullptr;
+	const D3D_FEATURE_LEVEL want = D3D_FEATURE_LEVEL_11_0;
+	for (const D3D_DRIVER_TYPE t : { D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP })
+		if (SUCCEEDED(D3D11CreateDevice(nullptr, t, nullptr, 0, &want, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx)))
+			break;
+	if (!dev || !ctx)
+		return false;
+	static const char kHlsl[] = "Texture2D<float4> t : register(t0); RWTexture2D<unorm float4> u : register(u0);"
+		"[numthreads(8, 8, 1)] void cs(uint3 i : SV_DispatchThreadID) { u[i.xy] = t.Load(int3(i.xy, 0)); }";
+	ID3DBlob *code = nullptr;
+	ID3D11ComputeShader *cs = nullptr;
+	ID3D11Texture2D *in = nullptr, *out = nullptr, *read = nullptr;
+	ID3D11ShaderResourceView *srv = nullptr;
+	ID3D11UnorderedAccessView *uav = nullptr;
+	D3D11_TEXTURE2D_DESC d{ aw, ah, 1, 1, DXGI_FORMAT_BC7_UNORM, { 1, 0 }, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+	const D3D11_SUBRESOURCE_DATA sd{ src, aw / 4 * 16, 0 };
+	D3D11_TEXTURE2D_DESC o{ aw, ah, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0 };
+	D3D11_TEXTURE2D_DESC r = o;
+	r.Usage = D3D11_USAGE_STAGING, r.BindFlags = 0, r.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	bool ok = SUCCEEDED(D3DCompile(kHlsl, sizeof kHlsl - 1, "bc7", nullptr, nullptr, "cs", "cs_5_0", 0, 0, &code, nullptr)) &&
+		SUCCEEDED(dev->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &cs)) &&
+		SUCCEEDED(dev->CreateTexture2D(&d, &sd, &in)) && SUCCEEDED(dev->CreateTexture2D(&o, nullptr, &out)) &&
+		SUCCEEDED(dev->CreateTexture2D(&r, nullptr, &read)) && SUCCEEDED(dev->CreateShaderResourceView(in, nullptr, &srv)) &&
+		SUCCEEDED(dev->CreateUnorderedAccessView(out, nullptr, &uav));
+	D3D11_MAPPED_SUBRESOURCE m{};
+	if (ok)
+	{
+		ctx->CSSetShader(cs, nullptr, 0), ctx->CSSetShaderResources(0, 1, &srv), ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		ctx->Dispatch((aw + 7) / 8, (ah + 7) / 8, 1);
+		ctx->CopyResource(read, out);
+		ok = SUCCEEDED(ctx->Map(read, 0, D3D11_MAP_READ, 0, &m));
+	}
+	if (ok)
+	{
+		for (UINT y = 0; y < h; ++y)
+			for (UINT x = 0; x < w; ++x)
 			{
-				if (dxt5)
-					src += 8; // alpha: the preview is opaque
+				const uint8_t *px = static_cast<const uint8_t *>(m.pData) + size_t(y) * m.RowPitch + size_t(x) * 4;
+				uint8_t *to = &bgra[(size_t(y) * w + x) * 4];
+				to[0] = px[2], to[1] = px[1], to[2] = px[0]; // alpha stays 255
+			}
+		ctx->Unmap(read, 0);
+	}
+	for (IUnknown *u : { (IUnknown *)uav, (IUnknown *)srv, (IUnknown *)read, (IUnknown *)out, (IUnknown *)in, (IUnknown *)cs, (IUnknown *)code, (IUnknown *)ctx, (IUnknown *)dev })
+		if (u)
+			u->Release();
+	return ok;
+}
+
+// a DXT1 / DXT5 / B8G8R8A8 / BC7 texture of any size -> an opaque W x H BGRA picture (the mod's own still for its still
+// preview movie; its own grid thumbnail when that is not 140 x 76)
+bool get_picture(const std::vector<uint8_t> &f, UINT W, UINT H, std::vector<uint8_t> &bgra, std::string &why)
+{
+	UINT w = 0, h = 0;
+	size_t at = 0;
+	char fmt = 0;
+	if (!find_mip(f, w, h, at, fmt))
+		return why = "its picture's pixels not found", false;
+	bgra.assign(size_t(w) * h * 4, 255);
+	const uint8_t *src = &f[at];
+	if (fmt == '7')
+	{
+		if (!decode_bc7(src, w, h, bgra))
+			return why = "its BC7 picture could not be decoded", false;
+	}
+	else if (fmt == 'r')
+		for (size_t i = 0; i < size_t(w) * h; ++i)
+			memcpy(&bgra[i * 4], src + i * 4, 3); // alpha stays 255
+	else
+		for (size_t by = 0; by < (h + 3) / 4; ++by)
+			for (size_t bx = 0; bx < (w + 3) / 4; ++bx)
+			{
+				if (fmt == '5')
+					src += 8; // alpha: opaque
 				uint16_t c0, c1;
 				memcpy(&c0, src, 2), memcpy(&c1, src + 2, 2);
 				int p[4][3];
 				from565(c0, p[0][0], p[0][1], p[0][2]), from565(c1, p[1][0], p[1][1], p[1][2]);
 				for (int k = 0; k < 3; ++k)
-					if (c0 > c1 || dxt5)
+					if (c0 > c1 || fmt == '5')
 						p[2][k] = (2 * p[0][k] + p[1][k]) / 3, p[3][k] = (p[0][k] + 2 * p[1][k]) / 3;
 					else
 						p[2][k] = (p[0][k] + p[1][k]) / 2, p[3][k] = 0;
@@ -386,18 +493,19 @@ bool get_picture(const std::vector<uint8_t> &f, UINT W, UINT H, std::vector<uint
 				for (int i = 0; i < 16; ++i)
 				{
 					const size_t x = bx * 4 + i % 4, y = by * 4 + i / 4;
-					if (x >= W || y >= H)
+					if (x >= w || y >= h)
 						continue;
 					const int *px = p[(idx >> (2 * i)) & 3];
-					uint8_t *d = &bgra[(y * W + x) * 4];
+					uint8_t *d = &bgra[(y * w + x) * 4];
 					d[0] = uint8_t(px[2]), d[1] = uint8_t(px[1]), d[2] = uint8_t(px[0]); // from565 = r, g, b
 				}
 			}
-		return true;
-	}
-	return why = "no 1280x720 still mip", false;
+	if (w != W || h != H)
+		bgra = resize_bgra(bgra, w, h, W, H);
+	return true;
 }
 
+// the template texture (a renamed copy, one mip, inline pixels) gets the picture; false = not a format handled here
 bool put_picture(std::vector<uint8_t> &f, const std::vector<uint8_t> &bgra, UINT W, UINT H, std::string &why)
 {
 	bool dxt1 = false, dxt5 = false, raw = false, bc7 = false;
@@ -465,8 +573,13 @@ std::string content_rel(const std::string &n)
 
 bool read_pak_file(const PakFile &pf, std::vector<uint8_t> &out)
 {
-	if (pf.comp || pf.size > (64u << 20))
+	if (pf.size > (64u << 20))
 		return false;
+	if (pf.comp) // 2026-12-26: a zlib-compressed pak (many stage mods): before, its own art was left out
+	{
+		std::string err;
+		return stlay::read_entry(lp(pf.pak), pf.off, out, err);
+	}
 	HANDLE h = CreateFileW(lp(pf.pak).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
 	if (h == INVALID_HANDLE_VALUE)
 		return false;
@@ -657,6 +770,22 @@ std::u32string title_text(const std::string &name)
 	return u;
 }
 
+// the .usm files a movie package names ("Custom/Helipad.usm"), as written (relative to Content\\Movies)
+std::vector<std::string> usm_names(const std::vector<uint8_t> &f)
+{
+	std::vector<std::string> out;
+	for (size_t i = 4; i + 4 <= f.size(); ++i)
+		if (f[i] == '.' && _strnicmp(reinterpret_cast<const char *>(&f[i]), ".usm", 4) == 0)
+		{
+			size_t a = i;
+			while (a > 0 && f[a - 1] >= 0x20 && f[a - 1] < 0x7F)
+				--a;
+			if (std::string n(f.begin() + std::ptrdiff_t(a), f.begin() + std::ptrdiff_t(i + 4)); a < i && std::find(out.begin(), out.end(), n) == out.end())
+				out.push_back(std::move(n));
+		}
+	return out;
+}
+
 // ---- the generation (scan thread, after the stage paks are mounted; W5 5.10 C: again when the names the Text add-ons
 // give stage mods / stages change - see regen_art)
 std::string g_art_sig; // what the mounted pak was built from (scan thread only)
@@ -741,14 +870,23 @@ std::string still_preview(const JobT &j, int code, const std::string &still_from
 
 void generate_art()
 {
-	struct Job { std::wstring key, name, dir; std::vector<std::wstring> paks; int stage_id; std::string level; };
+	struct Job { std::wstring key, name, dir; std::vector<std::wstring> paks; int stage_id; std::string level; std::set<std::wstring> usm; }; // usm: its loose movies' file names (lower case)
+	auto file_key = [](const std::wstring &p) {
+		std::wstring k = p.substr(p.find_last_of(L"\\/") + 1);
+		for (wchar_t &c : k)
+			c = towlower(c);
+		return k;
+	};
 	std::vector<Job> jobs;
 	{
 		std::lock_guard lk(g_mx);
 		for (const Mod &m : g_mods)
 			if (!m.level.empty() && m.stage_id >= 0 && !m.pak.empty())
 			{
-				Job j{ m.key, m.name, m.dir, { m.pak }, m.stage_id, m.level };
+				Job j{ m.key, m.name, m.dir, { m.pak }, m.stage_id, m.level, {} };
+				for (const std::wstring &f : m.other_files)
+					if (const std::wstring k = file_key(f); k.size() > 4 && k.compare(k.size() - 4, 4, L".usm") == 0)
+						j.usm.insert(k);
 				j.paks.insert(j.paks.end(), m.addons.begin(), m.addons.end()); // later = higher priority
 				jobs.push_back(std::move(j));
 			}
@@ -776,6 +914,8 @@ void generate_art()
 			if (const std::wstring th = find_image(j.dir, stem); !th.empty() && GetFileAttributesExW(lp(th).c_str(), GetFileExInfoStandard, &a))
 				s += narrow(th) + ":" + std::to_string(a.nFileSizeLow) + ":" + std::to_string(a.ftLastWriteTime.dwLowDateTime) + ";";
 		}
+		for (const std::wstring &u : j.usm) // a preview movie added / taken away
+			s += narrow(u) + ";";
 		// 5.10 C: the names a Text add-on gives this mod / the stages of its level (they become its titles)
 		s += "t:" + addons::title_stage_mod(narrow(j.name)) + ";" + title_image_sig(addons::title_image_stage_mod(narrow(j.name))) + ";";
 		for (const std::string &c : level_codes(j.level))
@@ -842,6 +982,25 @@ void generate_art()
 		// Text add-on gives this mod becomes its title, before its title image / its own title / its folder name
 		const std::string addon_title = addons::title_stage_mod(narrow(j.name));
 		const std::string addon_img = addons::title_image_stage_mod(narrow(j.name)); // ... its own picture before the drawn name
+		// 2026-12-26 (author: Helipad Conflict without its Helipad.usm froze Stage Select): the preview movies the mod's
+		// packages name that are neither in its folder nor in the game's Movies. The game waits for such a movie forever, as
+		// a Custom Slot and as a Replace (the pak's own package answers there), so a movie is served under that name: the
+		// stage's still picture, else Infinite Azure's preview.
+		std::vector<std::string> usm_missing;
+		for (const std::wstring &pk : j.paks)
+			pak_index(pk, [&](const std::string &n, uint64_t off, uint64_t size, uint32_t comp) {
+				const std::string r = content_rel(n);
+				std::vector<uint8_t> f;
+				if (r.rfind("movies/ui/stageselect_", 0) != 0 || r.size() < 7 || r.compare(r.size() - 7, 7, ".uasset") != 0 ||
+					!read_pak_file({ pk, off, size, comp }, f))
+					return;
+				for (const std::string &u : usm_names(f))
+					if (!j.usm.count(file_key(std::wstring(u.begin(), u.end()))) &&
+						GetFileAttributesW(lp(win64_dir() + L"..\\..\\Content\\Movies\\" + std::wstring(u.begin(), u.end())).c_str()) == INVALID_FILE_ATTRIBUTES &&
+						std::find(usm_missing.begin(), usm_missing.end(), u) == usm_missing.end())
+						usm_missing.push_back(u);
+			});
+		const bool can_serve = jbx::g_active || g_own_cfw;
 		std::string info, still_from;
 		bool all = true;
 		auto one = [&](const std::string &label, const std::string &own_rel, const std::string &ia_rel, const char *obj, bool texture,
@@ -851,6 +1010,25 @@ void generate_art()
 			auto try_rename = [&](const std::map<std::string, PakFile> &src, const std::string &rel) {
 				auto it = src.find(rel);
 				return it != src.end() && read_pak_file(it->second, f) && rename_asset(f, obj, code, texture, why);
+			};
+			// 2026-12-26 (author: Helipad Conflict's thumbnail filled half the screen): the 4th row draws a grid thumbnail at
+			// its own size, so one that is not 140 x 76 (Helipad's: 1280 x 720) is resized into the game's format
+			std::string resized;
+			auto try_own = [&] {
+				if (label == "movie" && !usm_missing.empty() && !can_serve)
+					return why = "its movie " + usm_missing[0] + " is missing", false;
+				if (!try_rename(own, own_rel))
+					return false;
+				UINT w = 0, h = 0;
+				size_t at = 0;
+				char fmt = 0;
+				if (label != "thumbnail" || !find_mip(f, w, h, at, fmt) || (w == pw && h == ph))
+					return true;
+				std::vector<uint8_t> bgra;
+				if (!get_picture(f, pw, ph, bgra, why) || !try_rename(ia, ia_rel) || !put_picture(f, bgra, pw, ph, why))
+					return false;
+				resized = " (" + std::to_string(w) + "x" + std::to_string(h) + " made " + std::to_string(pw) + "x" + std::to_string(ph) + ")";
+				return true;
 			};
 			auto try_png = [&] {
 				std::vector<uint8_t> bgra;
@@ -902,8 +1080,8 @@ void generate_art()
 				from = "title image";
 			else if (png_first && try_png())
 				from = kFromThumb;
-			else if (try_rename(own, own_rel))
-				from = "own";
+			else if (try_own())
+				from = "own" + resized;
 			else if (png_second && try_png())
 				from = kFromThumb;
 			else if (try_generated())
@@ -916,7 +1094,7 @@ void generate_art()
 				logf("csf: art: %s - no %s (%s)", narrow(j.name).c_str(), label.c_str(), why.empty() ? "no source" : why.c_str());
 				return;
 			}
-			if (!why.empty() && from != "own")
+			if (!why.empty() && from.rfind("own", 0) != 0)
 				logf("csf: art: %s - %s: the mod's own not usable (%s)", narrow(j.name).c_str(), label.c_str(), why.c_str());
 			if (label == "still")
 				still_from = from;
@@ -940,6 +1118,21 @@ void generate_art()
 				}
 				if (from == "Infinite Azure")
 					logf("csf: art: %s - still preview: %s; Infinite Azure's video stays", narrow(j.name).c_str(), err.c_str());
+			}
+			if (label == "movie" && !usm_missing.empty() && can_serve)
+			{
+				std::string err, name;
+				if (still_from == "own" || still_from == kFromThumb)
+					name = still_preview(j, code, still_from, own, png, usm_tpl, dir, previews, err);
+				const std::wstring to = name.empty() ? win64_dir() + L"..\\..\\Content\\Movies\\Ui\\StageSelect_20.usm" : dir + std::wstring(name.begin(), name.end());
+				for (const std::string &u : usm_missing)
+				{
+					previews[file_key(std::wstring(u.begin(), u.end()))] = to;
+					logf("csf: art: %s - its preview movie %s is not there: %s plays instead%s%s", narrow(j.name).c_str(), u.c_str(),
+						name.empty() ? "Infinite Azure's preview" : "its still picture", err.empty() ? "" : " - ", err.c_str());
+				}
+				if (from == "own")
+					from = name.empty() ? "own (file missing: Infinite Azure's)" : "own (file missing: still)";
 			}
 			files.push_back({ out_rel, std::move(f) });
 			info += (info.empty() ? "" : ", ") + label + " " + from;

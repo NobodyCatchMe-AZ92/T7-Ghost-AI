@@ -7,29 +7,45 @@
 //    3 Gold, 4 Rainbow. Live: 2 Rainbow chests on the main menu took 4.9 s, removed with 0x556440, menu fine after.
 //  - our chests always play in full (gb::g_own_chests: the forced "Skip treasure chest opening" of Survival / Tournament
 //    had cut them to 1 frame with no sound)
+//  - (2026-12-26, crash on leaving Ghost Battle after a machine chest: 0x452AEC in the dtor 0x53D2C0) there is ONE chest
+//    object at a time: the Treasure result makes its own on the first win and keeps it, found through [exe+0x34D6C08],
+//    until the scene ends; the movie manager gives every object the SAME movie. A second object of ours took the global
+//    over, and removing it cleared the global and released the movie under the game's object, which then crashed on the
+//    freed movie at the scene's end. So, as the game does (0x55560A, 0x556084): use the object that is there, never
+//    remove it; only without one (main menu) make our own and remove it.
 // Only the animation: the items and the notices are separate (the result coroutine 0x5555A0 grants them after).
 #pragma once
 
 namespace chests {
 
-constexpr uintptr_t kFactory = 0x5553D0, kStart = 0x53D310, kReady = 0x53D380, kDone = 0x53D370, kRemove = 0x556440;
+constexpr uintptr_t kFactory = 0x5553D0, kStart = 0x53D310, kReady = 0x53D380, kDone = 0x53D370, kRemove = 0x556440,
+	kCurrent = 0x34D6C08;
 enum Type { kNormal = 0, kRed = 1, kSilver = 2, kGold = 3, kRainbow = 4 };
 
 enum Phase { kIdle, kCreated, kPlaying };
 Phase g_phase = kIdle;
 uintptr_t g_obj = 0, g_owner = 0;
+bool g_borrowed = false; // g_obj is the game's own (the Treasure result's): never removed by us
 int g_count = 0;
 int32_t g_types[3] = {};
 ULONGLONG g_t0 = 0;
 
 bool busy() { return g_phase != kIdle; }
 
+uintptr_t current() // the chest object there is now (0 = none; its ctor sets the global, its dtor clears it)
+{
+	uint64_t o = 0;
+	return t7::rd(t7::exe_base() + kCurrent, o) ? uintptr_t(o) : 0;
+}
+
 void finish(const char *why)
 {
-	if (g_obj && tscreen::owner() == g_owner)
+	// the game's own object stays as the game leaves it (its chests have run out by themselves); an object that is no longer
+	// the current one is gone with its scene
+	if (g_obj && !g_borrowed && current() == g_obj && tscreen::owner() == g_owner)
 		gb::fn<void(__fastcall *)(uintptr_t, uintptr_t)>(kRemove)(g_owner + 0x50, g_obj);
 	logf("chests: %s after %llu ms", why, GetTickCount64() - g_t0);
-	g_obj = 0, g_phase = kIdle;
+	g_obj = 0, g_phase = kIdle, g_borrowed = false;
 	gb::g_own_chests = false;
 }
 
@@ -38,18 +54,22 @@ bool start(int count, Type type)
 {
 	if (g_phase != kIdle || count < 1 || count > 3)
 		return false;
-	g_owner = tscreen::owner();
-	if (!g_owner)
-		return logf("chests: no CCharacterSelect owner"), false;
-	g_obj = gb::fn<uintptr_t(__fastcall *)(uintptr_t)>(kFactory)(g_owner + 0x50);
-	if (!g_obj)
-		return logf("chests: the factory gave nothing"), false;
+	g_obj = current(), g_borrowed = g_obj != 0;
+	if (!g_borrowed)
+	{
+		g_owner = tscreen::owner();
+		if (!g_owner)
+			return logf("chests: no CCharacterSelect owner"), false;
+		g_obj = gb::fn<uintptr_t(__fastcall *)(uintptr_t)>(kFactory)(g_owner + 0x50);
+		if (!g_obj)
+			return logf("chests: the factory gave nothing"), false;
+	}
 	g_count = count;
 	for (int i = 0; i < 3; ++i)
 		g_types[i] = i < count ? int32_t(type) : 0;
 	g_t0 = GetTickCount64(), g_phase = kCreated;
 	gb::g_own_chests = true;
-	logf("chests: %d chest(s) of type %d requested", count, int(type));
+	logf("chests: %d chest(s) of type %d requested (%s chest object)", count, int(type), g_borrowed ? "the game's own" : "a new");
 	return true;
 }
 
@@ -58,6 +78,10 @@ bool tick()
 {
 	if (g_phase == kIdle)
 		return false;
+	if (current() != g_obj)
+		return finish("the chest object is gone"), true;
+	if (g_phase == kCreated && GetTickCount64() - g_t0 > 20000)
+		return finish("never ready (20 s)"), true;
 	if (g_phase == kCreated)
 	{
 		if (!gb::fn<bool(__fastcall *)(uintptr_t)>(kReady)(g_obj))

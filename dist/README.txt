@@ -1,4 +1,4 @@
-T7 SINGLE PLAYER EXPANSION - v2.0a PUBLIC BUILD  (by t7ghostauthor)
+T7 SINGLE PLAYER EXPANSION - v2.0b PUBLIC BUILD  (by t7ghostauthor)
 ====================================================================
 (formerly "T7 Ghost AI")
 
@@ -20,6 +20,18 @@ Requires: Tekken 7 on Steam, latest (final) version, Windows. Offline only - the
 modes, the rewards and the gameplay modifiers are never active online. Only options that change
 nothing but your own screen or sound (camera, HUD options, Jukebox) work online too; F1 marks them
 "Online Friendly".
+
+NEW IN v2.0b - FIXES
+  - Fixed a crash when leaving Ghost Battle after a reward chest had opened, and chests that opened
+    without the window that says what was unlocked.
+  - VS GHOST OPPONENT now uses your own Controller Setup (buttons set to 1+2+3+4, Rage Art and so on
+    did nothing there).
+  - CUSTOM STAGE FRAMEWORK: oversized thumbnails fit their cell, a missing preview movie no longer
+    freezes Stage Select, and stage mods in compressed .pak files show their own pictures.
+  - The mod starts only inside Tekken 7 itself (the cause of a false alarm from Kaspersky).
+  - New WINNER! artwork for Josie in Ghost Tournament.
+  Updating from v2.0a: copy the new files over the old ones. Keep your own t7ghost\t7ghost.ini if you
+  want to keep your settings; your unlocks and progress are kept either way.
 
 NEW IN v2.0a - SINGLE PLAYER EXPANSION
   The biggest update the mod has had, and a new name: "T7 Ghost AI" is now "T7 Single Player

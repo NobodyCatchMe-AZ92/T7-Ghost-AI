@@ -23,6 +23,8 @@
 #include "nametitle.hpp"  // W5 5.10 C: a character's name pictures from a name (pure, namespace nmpic)
 #include "stagetitle.hpp" // W4 4.5d: generated Stage Select titles (pure functions, namespace sttitle)
 #include <memory>
+#include <d3d11.h>
+#include <d3dcompiler.h> // a stage mod's BC7 pictures (stages_art.hpp decode_bc7)
 #include "stagelayout.hpp" // W4 4.6: a stage's layout from its level files (pure functions, namespace stlay)
 #include <random>
 #include "stages_api.hpp" // W4 4.7: fight_slots / fight_stage for the fight code that comes before this file

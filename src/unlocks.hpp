@@ -268,10 +268,15 @@ bool dev_waiting_window() // notices::g_dev_show: stands for an unlock window of
 
 #endif
 
+bool g_menu_window = false; // game thread: Mokujin's owed window was queued by menu_frame - nobody else follows it
 // game thread, every main-menu frame (mode_tournament.hpp menu_tick)
 void menu_frame()
 {
 	lbar::frame();
+	// follow it until it is closed (2026-12-26: notices::g_showing stayed on for the whole session, so every later unlock
+	// window was refused - the machine's chest opened without saying what was in it)
+	if (g_menu_window && !notices::busy())
+		g_menu_window = false;
 	if (g_on_menu)
 		g_on_menu();
 	// Mokujin's window still owed (the game closed during his chest, or it could not be queued): once, on the main menu
@@ -281,7 +286,7 @@ void menu_frame()
 		&& g_tp == kIdle
 #endif
 	)
-		moku_window();
+		g_menu_window = moku_window();
 #ifndef T7_PUBLIC
 	notices::g_dev_show = &dev_waiting_window;
 	switch (g_tp)

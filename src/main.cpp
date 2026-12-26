@@ -80,7 +80,7 @@ void embed_host_reader(bool (*fn)(const wchar_t *path, std::vector<uint8_t> &out
 
 namespace {
 
-#define T7_VERSION_STR "2.0a" // keep in step with the t7ghost.ini header (tools/write_ini.py)
+#define T7_VERSION_STR "2.0b" // keep in step with the t7ghost.ini header (tools/write_ini.py)
 constexpr const char *kModVersion = T7_VERSION_STR;
 std::wstring g_dir; // .../Win64/t7ghost/
 // 2026-12-25 (author): "Single Player Expansion Enabled" (F1, the last row; ini [expansion] enabled, default 1), read once in

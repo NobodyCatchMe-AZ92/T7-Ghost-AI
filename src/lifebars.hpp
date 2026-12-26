@@ -1184,8 +1184,9 @@ struct Win { std::string text; std::string thumb; bool face = false; bool charac
 char g_wthumb[kMaxW][48];
 bool show_windows(const std::vector<Win> &wins)
 {
-	if (!g_notice_item_orig || notices::g_showing)
-		return false;
+	// busy() closes an earlier series whose windows are gone; only a window that is really still up refuses a new one
+	if (!g_notice_item_orig || notices::busy())
+		return logf("lbar: unlock window(s) not queued - %s", g_notice_item_orig ? "an earlier one is still up" : "no hook"), false;
 	g_our_windows = false;
 	g_pops.clear(); // the windows of an earlier series are closed (notices::g_showing is off)
 	std::vector<uint32_t> ids;
