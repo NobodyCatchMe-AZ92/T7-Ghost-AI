@@ -442,7 +442,8 @@ Pitfalls:
 
 "Fight Money Obtained" and "Unlocked Customization Item" windows come from one game-wide NOTICE object,
 `[0x34D6C10]` (constructor `0x53EED0`). Its coroutine `0x542E70` runs for the whole session. The movie is
-`SW_UI_Dialog_Unlock`, made on demand and released after the windows.
+`SW_UI_Dialog_Unlock`, made on demand and released after the windows. The two titles are the text keys
+`unlock_msg_020` and `unlock_msg_003` (system.bin), so a game set to another language shows them translated.
 
 Notice object:
 

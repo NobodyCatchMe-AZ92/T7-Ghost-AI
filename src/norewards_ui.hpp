@@ -10,6 +10,7 @@
 // Included after hud.hpp (clip_info). Game thread (inside the game's Invoke).
 #pragma once
 
+namespace tresult { std::string text_of(const char *key); } // tourney_screen.hpp (included later)
 namespace norew {
 
 bool set_visible(uintptr_t w, const char *path, bool on)
@@ -68,10 +69,23 @@ bool invoke_filter(uintptr_t w, uintptr_t method, uintptr_t args, uintptr_t argc
 		int32_t type = 0;
 		uint64_t data = 0;
 		t7::rd(args + 0x18, type), t7::rd(args + 0x20, data);
-		char t[32] = {};
+		char t[128] = {};
 		if (type == 6 && data)
 			t7::safe_copy(t, uintptr_t(data), sizeof t - 1);
-		const bool bag = std::strncmp(t, "Fight Money Obtained", 20) == 0 || std::strncmp(t, "Unlocked Customization Item", 27) == 0; // money bag / chest item
+		// money bag / chest item. v2.0d (2026-12-27): also in the game's LANGUAGE - the game's own text for the same keys
+		// (unlock_msg_020 / unlock_msg_003 in system.bin), as tourney_pause.hpp does; the English alone missed every
+		// other language (the window was neither hidden nor confirmed)
+		auto is = [&](const char *key, const char *english) {
+			if (std::strncmp(t, english, std::strlen(english)) == 0)
+				return true;
+			const std::string g = tresult::text_of(key);
+			return g.size() >= 4 && std::strncmp(t, g.c_str(), g.size()) == 0;
+		};
+		static bool s_logged = false;
+		if (!s_logged && t[0])
+			s_logged = true, logf("norew: reward window titles in the game's language: \"%s\" / \"%s\"", tresult::text_of("unlock_msg_020").c_str(),
+				tresult::text_of("unlock_msg_003").c_str());
+		const bool bag = t[0] && (is("unlock_msg_020", "Fight Money Obtained") || is("unlock_msg_003", "Unlocked Customization Item"));
 		if (bag != g_bag)
 			set_visible(w, "_root.WindowArea_L_mc", !bag), g_hidden = bag ? g_hidden | 4 : g_hidden & ~4;
 		g_bag = bag;

@@ -8,7 +8,7 @@ secrets to unlock and special Game Modifier options.
 
 **Version 2.0 - Single Player Expansion** is the biggest update the mod has had: new game modes, custom stage
 slots, content to unlock, add-ons, new modifiers and smarter Ghosts. If you played v1.4b, this is a new mod.
-The current release is **v2.0c**, which fixes the problems found in v2.0b.
+The current release is **v2.0d**, which fixes the problems found in v2.0c.
 
 ## GHOST AI
 The Ghost AI works like the Ghosts in Tekken 8: an AI profile is built for each character from recorded data of
@@ -108,7 +108,7 @@ observed by playing the replay back in-game.
 ## DOWNLOADING AND INSTALLING
 Available for download (see Releases):
 
-**T7-Single-Player-Expansion-v2.0c.zip** - the mod: the Ghost AI with every Ghost (45 characters), the new game
+**T7-Single-Player-Expansion-v2.0d.zip** - the mod: the Ghost AI with every Ghost (45 characters), the new game
 modes, the Custom Stage Framework, the add-on system with its samples, Jukebox Infinity and the Data Recorders.
 
 1. Open the zip.
@@ -122,7 +122,7 @@ Its README.txt explains everything; CHANGELOG.md lists what changed. Updating fr
 install the same way, replacing the old files; keep your own `t7ghost\t7ghost.ini` if you want to keep your settings.
 If you still have a `version.dll` from before v1.1a in the Win64 folder, delete it.
 
-**T7-Single-Player-Expansion-dataset-v2.0a.zip** - the open Ghost dataset (see below; v2.0c uses the same data).
+**T7-Single-Player-Expansion-dataset-v2.0a.zip** - the open Ghost dataset (see below; v2.0d uses the same data).
 
 ### Please send all volunteered Ghost Data to the email address: DreamOfCasinoSoul@proton.me
 
@@ -180,6 +180,12 @@ needed to carry it on is here: [docs/MAINTAINING.md](docs/MAINTAINING.md) (how t
 
 ## What's new
 The full list of changes in every version is in [CHANGELOG.md](CHANGELOG.md).
+
+### What's new in v2.0d
+- Fixed the **special skins** missing for a whole session on some PCs (the game could load its item list before the mod
+  was ready for it).
+- **Skip unlock popups** now works when the game runs in a language other than English (the money bag and customization
+  item windows were only skipped in English).
 
 ### What's new in v2.0c
 - Fixed for normal game installs (game files not unpacked by TKDataPatcher): **Custom Slots** for stage mods ("no free

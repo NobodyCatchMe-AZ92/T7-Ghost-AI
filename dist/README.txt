@@ -1,4 +1,4 @@
-T7 SINGLE PLAYER EXPANSION - v2.0c PUBLIC BUILD  (by t7ghostauthor)
+T7 SINGLE PLAYER EXPANSION - v2.0d PUBLIC BUILD  (by t7ghostauthor)
 ====================================================================
 (formerly "T7 Ghost AI")
 
@@ -20,6 +20,14 @@ Requires: Tekken 7 on Steam, latest (final) version, Windows. Offline only - the
 modes, the rewards and the gameplay modifiers are never active online. Only options that change
 nothing but your own screen or sound (camera, HUD options, Jukebox) work online too; F1 marks them
 "Online Friendly".
+
+NEW IN v2.0d - FIXES
+  - Fixed the special skins missing for a whole session on some PCs (the game loaded its item list
+    before the mod was ready for it).
+  - "Skip unlock popups" now works when the game runs in a language other than English (the money
+    bag and customization item windows were only skipped in English).
+  Updating from v2.0a / v2.0b / v2.0c: copy the new files over the old ones. Keep your own
+  t7ghost\t7ghost.ini if you want to keep your settings; your unlocks and progress are kept either way.
 
 NEW IN v2.0c - FIXES
   - Fixed for normal game installs (game files not unpacked by TKDataPatcher): Custom Slots for stage

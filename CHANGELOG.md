@@ -3,6 +3,16 @@
 Version numbers: the **number** changes when new features are added (v1.0a -> v1.1a), the **letter**
 changes when the Ghosts get new training data or for a release of fixes (v1.1a -> v1.1b).
 
+## v2.0d (2026-12-27) - Fixes
+A release of fixes for v2.0c. The Ghost data and your settings, unlocks and progress stay as they are.
+
+### Fixes
+- **Special skins missing on some PCs**: the game could finish loading its item list before the mod was ready
+  for it, and the special skins were then missing for the whole session. The mod now gets them in early enough.
+- **Skip unlock popups in other languages**: the windows that show a money bag or an unlocked customization item
+  were only skipped when the game runs in English. They are now skipped in every language (F1 "Skip unlock popups"
+  in Ghost Battle, and always in Ghost Tournament and Team Battle VS Ghost).
+
 ## v2.0c (2026-12-27) - Fixes
 A release of fixes for v2.0b. The Ghost data and your settings, unlocks and progress stay as they are.
 

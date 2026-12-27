@@ -80,7 +80,7 @@ void embed_host_reader(bool (*fn)(const wchar_t *path, std::vector<uint8_t> &out
 
 namespace {
 
-#define T7_VERSION_STR "2.0c" // keep in step with the t7ghost.ini header (tools/write_ini.py)
+#define T7_VERSION_STR "2.0d" // keep in step with the t7ghost.ini header (tools/write_ini.py)
 constexpr const char *kModVersion = T7_VERSION_STR;
 std::wstring g_dir; // .../Win64/t7ghost/
 // 2026-12-25 (author): "Single Player Expansion Enabled" (F1, the last row; ini [expansion] enabled, default 1), read once in
@@ -1966,6 +1966,10 @@ bool install_hooks()
 #ifndef T7_PUBLIC
 	skins::load_cfg(); // v2.0 W7 special skins: the dev switches
 #endif
+	// the special skins' items: before the game loads its lists. v2.0d (2026-12-27): moved up from after the moku installs - on a
+	// player's PC those took ~4 s and the item list was already finished ("ALREADY FINISHED - no items this session"); the
+	// lifebar hook above was in time there
+	skins::install_early();
 	// v2.0 W7 Mokujin (both builds since 2026-12-22; his cell / Simple Select entry only once unlocked, moku::sel::unlocked)
 	gbm::g_files_tick = &gfile::tick; // v2.0c: our reads of the game's Binary files (gamefile.hpp)
 	gbm::g_game_tick = [] { moku::tick(), moku::model::tick(), moku::voice::tick(); }; // the copy every round + his files on / off (online)
@@ -1977,7 +1981,6 @@ bool install_hooks()
 	moku::rank::install(); // rankless (sets hudhide / norew / sel callbacks)
 	moku::voice::install(); // his voice lines + the intro skip watch
 	gb::g_phase_pre = &moku::phase_pre; // a later round's copy before the game's round reset (the sword fix)
-	skins::install_early(); // the Michelle item: before the game loads its lists
 	auto target = reinterpret_cast<void *>(t7::exe_base() + kDecodeInput);
 	// sanity: expected prologue "mov [rsp+8],rbx; mov [rsp+18h],r8d"
 	static const uint8_t prologue[] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x44, 0x89, 0x44, 0x24, 0x18 };
