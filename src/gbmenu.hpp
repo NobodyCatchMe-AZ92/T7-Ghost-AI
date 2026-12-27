@@ -1,7 +1,7 @@
 // Ghost Battle end-of-match menu (2026-10-19). Included by main.cpp after ghostbattle.hpp, before overlay.hpp.
 //
 // After every Treasure match the game shows its own two-option menu (win: Next match / Return to Main Menu,
-// loss: Start Over / Return to Main Menu; the cursor wraps). [exe+0x34D6C04] is non-zero exactly while it is up
+// loss: Start Over / Return to Main Menu; the cursor wraps). t7::result_up() ([exe+0x34D6C00]) is true exactly while it is up
 // (recon 2026-10-18; the pause menu does not set it), [exe+0x379B16C] = 3 after the KO and while paused, 2 in
 // a fight. Over it we draw our own menu; while ours is open the game's pads read neutral (hook on xinput1_3
 // XInputGetState, which the game imports). The choice goes to gb::g_choice, then we press the native option
@@ -9,7 +9,7 @@
 // as well, and the scene Treasure then asks for becomes Character Select (scene_hook below).
 namespace gbm
 {
-constexpr uintptr_t kResultMenu = 0x34D6C04, kUiState = 0x379B16C;
+constexpr uintptr_t kUiState = 0x379B16C;
 enum State { kIdle, kOpen, kPress, kSimple }; // kSimple: the real Simple Select is open over the result window
 
 // Character Select straight from the result menu (2026-10-19). The pause menu's "Return to Character Select?"
@@ -251,7 +251,7 @@ void (*g_foreign_tick)() = nullptr;
 bool in_ours()
 {
 	const int st = g_state;
-	return (st == kOpen || st == kPress) && t7::read_global(t7::kBattleType) == t7::kBattleTreasure && t7::read_global(kResultMenu) != 0;
+	return (st == kOpen || st == kPress) && t7::read_global(t7::kBattleType) == t7::kBattleTreasure && t7::result_up();
 }
 uint32_t *__fastcall in_rep_hook(uintptr_t dlg, uint32_t *out)
 {
@@ -315,7 +315,7 @@ std::atomic<ULONGLONG> g_dlg_tick{ 0 }; // last time any game dialog updated (th
 void __fastcall dlg_update_hook(uintptr_t dlg, uintptr_t a2, uintptr_t a3, uintptr_t a4)
 {
 	g_dlg_tick = GetTickCount64();
-	if (t7::read_global(t7::kBattleType) == t7::kBattleTreasure && t7::read_global(kResultMenu) != 0)
+	if (t7::read_global(t7::kBattleType) == t7::kBattleTreasure && t7::result_up())
 		native_tick_guarded();
 	g_dlg_update_orig(dlg, a2, a3, a4);
 	if (g_ext_tick)
@@ -457,6 +457,7 @@ bool ss_poll(SsResult &r) // true once it is finished (then it is closed)
 	return true;
 }
 
+void (*g_files_tick)() = nullptr; // v2.0c: gamefile.hpp gfile::tick (set in main.cpp; both builds)
 void (*g_game_tick)() = nullptr; // game thread, every frame of the menu tick (set by headers included later; both builds)
 #ifndef T7_PUBLIC
 void (*g_dev_game_tick)() = nullptr; // game-thread hook for dev recon code
@@ -735,7 +736,7 @@ void press(std::vector<Step> script, int st);
 void simple_tick() // game thread, while g_state == kSimple
 {
 	const uintptr_t d = g_dialog;
-	if (t7::read_global(kResultMenu) == 0)
+	if (!t7::result_up())
 	{
 		ss_close();
 		g_state = kIdle;
@@ -825,6 +826,8 @@ void native_tick()
 	warmup_hud::tick();
 	secret::frame(); // v2.0 W6: the streak's bookkeeping (mode_secret.hpp)
 	boss::frame();   // v2.0 W6 Build 1: the secret boss herself (secret_boss.hpp)
+	if (g_files_tick)
+		g_files_tick(); // v2.0c: the game's file manager for our reads (gamefile.hpp)
 	if (g_game_tick)
 		g_game_tick(); // v2.0 W7 Mokujin (both builds since 2026-12-22): moku_test.hpp / moku_model.hpp
 #ifndef T7_PUBLIC
@@ -1170,10 +1173,10 @@ bool try_open(ghost::Brain *b)
 	std::lock_guard lk(g_open_mx);
 	if (g_state != kIdle || g_handled || !b->cfg.ghost_battle)
 		return false;
-	if (!b->cfg.gb_end_menu) // W6: the challenge question and the after-boss window come up even then (author)
-	{
-		if (modes::g_active != modes::kGhostBattle)
-			return false;
+	// F1's "End-of-match menu" is Ghost Battle's own choice: Ghost Tournament, Survival and Team Battle go on through this
+	// window, so it always opens for them (up to v2.0b, switched off, they fell back into plain Ghost Battle)
+	if (!b->cfg.gb_end_menu && modes::g_active == modes::kGhostBattle) // W6: the challenge question and the after-boss window
+	{                                                                    // come up even then (author)
 		secret::settle();
 		if (secret::window() == secret::kNormal)
 			return false;
@@ -1213,7 +1216,7 @@ void __fastcall build_hook(uintptr_t dlg)
 {
 	ghost::Brain *b = g_brain;
 	const bool ours = b && b->cfg.gb_native_menu && t7::read_global(t7::kBattleType) == t7::kBattleTreasure &&
-		t7::read_global(kResultMenu) != 0; // only the Treasure result window (the pause menu's prompts don't raise it)
+		t7::result_up(); // only the Treasure result window (the pause menu's prompts don't raise it)
 	if (ours)
 	{
 		g_dialog = dlg;
@@ -1318,19 +1321,20 @@ bool tick()
 	if (!g_xi_orig || !b)
 		return false;
 	const bool treasure = t7::read_global(t7::kBattleType) == t7::kBattleTreasure;
-	const int menu = t7::read_global(kResultMenu), ui = t7::read_global(kUiState);
+	const bool menu = t7::result_up();
+	const int ui = t7::read_global(kUiState);
 	const ULONGLONG now = GetTickCount64();
 	bool done = false;
 	switch (g_state.load())
 	{
 	case kIdle:
-		if (menu == 0)
+		if (!menu)
 			g_handled = false;
 		else if (treasure && ui == 3)
 			try_open(b);
 		break;
 	case kOpen:
-		if (menu == 0 || !treasure) // closed some other way (keyboard on the native menu, left the mode)
+		if (!menu || !treasure) // closed some other way (keyboard on the native menu, left the mode)
 		{
 			logf("gbm: native menu closed by itself");
 			g_state = kIdle;

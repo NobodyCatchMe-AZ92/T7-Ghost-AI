@@ -1425,6 +1425,8 @@ void overlay_panel()
 			ImGui::SameLine();
 			if (m.choice == csf::kCustomSlot && m.slot)
 				ImGui::Text("Custom Slot %d", m.slot);
+			else if (m.choice == csf::kCustomSlot && m.stage_id < 0) // v2.0c: said "14 in use" for this too (a player's report)
+				ImGui::TextColored(orange, "no Custom Slot: the stage it replaces is unknown");
 			else if (m.choice == csf::kCustomSlot)
 				ImGui::TextColored(orange, "no free slot (14 in use)");
 			else if (m.choice == csf::kReplace) // 4.5e (author 2026-12-05: default ticked, no explanation text)
@@ -1518,6 +1520,14 @@ void overlay_panel()
 		}
 #ifndef T7_PUBLIC
 		// ---- Newest test settings (newest first)
+		// 2026-12-27: v2.0c Update Checker button (GitHub releases page instead of TekkenMods)
+		{
+			bool v = upd::g_dev_newer.load();
+			if (ImGui::Checkbox("Show the update button (test)", &v))
+				upd::g_dev_newer = v;
+			help("Development only, not saved. On: the top line shows \"New update available\" with the \"Go to the download page\" "
+				"button as if a newer release existed. Off: the real check's result.");
+		}
 		// 2026-12-22: Mokujin's unlock gate - off = the real unlock (progress.txt mokujin_unlocked), as the public build
 		{
 			bool v = moku::sel::g_dev_always.load();

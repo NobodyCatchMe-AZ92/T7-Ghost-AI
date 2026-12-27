@@ -8,7 +8,7 @@ secrets to unlock and special Game Modifier options.
 
 **Version 2.0 - Single Player Expansion** is the biggest update the mod has had: new game modes, custom stage
 slots, content to unlock, add-ons, new modifiers and smarter Ghosts. If you played v1.4b, this is a new mod.
-The current release is **v2.0b**, which fixes the problems found in v2.0a.
+The current release is **v2.0c**, which fixes the problems found in v2.0b.
 
 ## GHOST AI
 The Ghost AI works like the Ghosts in Tekken 8: an AI profile is built for each character from recorded data of
@@ -108,7 +108,7 @@ observed by playing the replay back in-game.
 ## DOWNLOADING AND INSTALLING
 Available for download (see Releases):
 
-**T7-Single-Player-Expansion-v2.0b.zip** - the mod: the Ghost AI with every Ghost (45 characters), the new game
+**T7-Single-Player-Expansion-v2.0c.zip** - the mod: the Ghost AI with every Ghost (45 characters), the new game
 modes, the Custom Stage Framework, the add-on system with its samples, Jukebox Infinity and the Data Recorders.
 
 1. Open the zip.
@@ -122,7 +122,7 @@ Its README.txt explains everything; CHANGELOG.md lists what changed. Updating fr
 install the same way, replacing the old files; keep your own `t7ghost\t7ghost.ini` if you want to keep your settings.
 If you still have a `version.dll` from before v1.1a in the Win64 folder, delete it.
 
-**T7-Single-Player-Expansion-dataset-v2.0a.zip** - the open Ghost dataset (see below; v2.0b uses the same data).
+**T7-Single-Player-Expansion-dataset-v2.0a.zip** - the open Ghost dataset (see below; v2.0c uses the same data).
 
 ### Please send all volunteered Ghost Data to the email address: DreamOfCasinoSoul@proton.me
 
@@ -180,6 +180,16 @@ needed to carry it on is here: [docs/MAINTAINING.md](docs/MAINTAINING.md) (how t
 
 ## What's new
 The full list of changes in every version is in [CHANGELOG.md](CHANGELOG.md).
+
+### What's new in v2.0c
+- Fixed for normal game installs (game files not unpacked by TKDataPatcher): **Custom Slots** for stage mods ("no free
+  slot (14 in use)"), one of the **special unlockables**, the special skins' own moves and the game's names for text
+  add-ons.
+- **Linux (Proton) and some Windows PCs**: the end-of-match menu never opened, so Ghost Tournament, Survival and Team
+  Battle VS Ghost fell back into plain Ghost Battle. Those modes now always open it, even with F1 "End-of-match menu" off.
+- Fixed a crash loading a fight (e.g. Practice) after a match that used one of the special unlockables, and one of their
+  intros in the first match after starting the game, which could stand still and never end.
+- The update check's button now says "Go to the download page" and opens this repository's page.
 
 ### What's new in v2.0b
 - Fixed a crash when leaving Ghost Battle after a reward chest had opened, and chests that opened without the window

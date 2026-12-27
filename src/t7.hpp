@@ -130,6 +130,18 @@ inline int32_t read_global(uintptr_t rva)
 	return v;
 }
 
+// Treasure / Ghost Battle's result screen object: an 8-BYTE POINTER (the game stores it with a qword mov, 0x53CF8A, and clears
+// it at 0x53CFA9), not 0 exactly while the result window is up. Up to v2.0b its upper half (0x34D6C04) was read as a 32-bit
+// flag: always 0 where the game's memory lies below 4 GB (Linux / Proton, Windows without high-entropy ASLR), so the
+// end-of-match menu never opened there and Ghost Tournament / Survival / Team Battle fell back into plain Ghost Battle
+// (a player's log, 2026-12-27). Never test half a pointer.
+constexpr uintptr_t kTreasureResult = 0x34D6C00;
+inline bool result_up()
+{
+	uintptr_t p = 0;
+	return rd(exe_base() + kTreasureResult, p) && p != 0;
+}
+
 inline double read_field(uintptr_t player, const Field &f)
 {
 	switch (f.ty)

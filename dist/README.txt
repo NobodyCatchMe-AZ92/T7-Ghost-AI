@@ -1,4 +1,4 @@
-T7 SINGLE PLAYER EXPANSION - v2.0b PUBLIC BUILD  (by t7ghostauthor)
+T7 SINGLE PLAYER EXPANSION - v2.0c PUBLIC BUILD  (by t7ghostauthor)
 ====================================================================
 (formerly "T7 Ghost AI")
 
@@ -20,6 +20,20 @@ Requires: Tekken 7 on Steam, latest (final) version, Windows. Offline only - the
 modes, the rewards and the gameplay modifiers are never active online. Only options that change
 nothing but your own screen or sound (camera, HUD options, Jukebox) work online too; F1 marks them
 "Online Friendly".
+
+NEW IN v2.0c - FIXES
+  - Fixed for normal game installs (game files not unpacked by TKDataPatcher): Custom Slots for stage
+    mods ("no free slot (14 in use)"), one of the special unlockables, the special skins' own moves
+    and the game's names for text add-ons.
+  - Linux (Proton) and some Windows PCs: the end-of-match menu never opened, so Ghost
+    Tournament, Survival and Team Battle VS Ghost fell back into plain Ghost Battle. Those modes now
+    always open it, even with F1 "End-of-match menu" switched off.
+  - Fixed a crash loading a fight (e.g. Practice) after a match that used one of the special
+    unlockables, and one of their intros in the first match after starting the game, which could
+    stand still and never end.
+  - The update check's button now says "Go to the download page" and opens the mod's GitHub page.
+  Updating from v2.0a / v2.0b: copy the new files over the old ones. Keep your own t7ghost\t7ghost.ini
+  if you want to keep your settings; your unlocks and progress are kept either way.
 
 NEW IN v2.0b - FIXES
   - Fixed a crash when leaving Ghost Battle after a reward chest had opened, and chests that opened

@@ -3,6 +3,31 @@
 Version numbers: the **number** changes when new features are added (v1.0a -> v1.1a), the **letter**
 changes when the Ghosts get new training data or for a release of fixes (v1.1a -> v1.1b).
 
+## v2.0c (2026-12-27) - Fixes
+A release of fixes for v2.0b. The Ghost data and your settings, unlocks and progress stay as they are.
+
+### Fixes
+- **Normal game installs**: the mod read some of the game's data files (the stage list, the text tables, movesets)
+  as loose files, which only exist when the game's data has been unpacked with TKDataPatcher. In a normal install
+  they are packed in one archive, so:
+  - **Custom Stage Framework**: no stage mod got a Custom Slot - F1 said "no free slot (14 in use)" - and only
+    Replace worked. The mod now asks the game itself for these files, so Custom Slots work on every install.
+  - **One of the special unlockables** did not work as intended.
+  - Some **special skins** did not use their own moves.
+  - **Text add-ons** could not find the game's character and stage names.
+- **End-of-match menu on Linux (Proton) and some Windows PCs**: the mod could not see that the game's
+  result window was open, so its end-of-match menu never appeared and Ghost Tournament, Survival and Team Battle VS
+  Ghost fell back into plain Ghost Battle after the first fight. Also, with F1 "End-of-match menu" switched off, those
+  modes lost their way the same way; they now always open the menu they need.
+- **Crash after one of the special unlockables**: loading a fight (for example Practice) after a match that used one of the
+  special unlockables could crash the game.
+- **An intro that never ended**: in the first match after starting the game, one of the special unlockables' intros could
+  stand still and never end.
+
+### Changes
+- **Update check**: the button next to "New update available" now says **Go to the download page** and opens the
+  mod's GitHub page (downloads are under Releases there).
+
 ## v2.0b (2026-12-26) - Fixes
 A release of fixes for v2.0a. The Ghost data and your settings, unlocks and progress stay as they are.
 

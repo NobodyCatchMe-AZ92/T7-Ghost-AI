@@ -143,7 +143,7 @@ Pitfalls:
 | `0x34E0488` | live CPU level 0..4 | |
 | `0x34E048C` | live CPU strength | 0 / 5 / 10 / 17 / 19 |
 | `0x379B16C` | UI state | 2 = fight, 3 = after KO / paused |
-| `[0x34D6C04]` | != 0 exactly while a result menu is up | |
+| `[0x34D6C00]` | 8-byte pointer, != 0 exactly while a result menu is up | Read all 8 bytes: up to v2.0b the mod tested only the upper half (`0x34D6C04`), which is always 0 when the game's memory lies below 4 GB (Linux / Proton). |
 
 Pitfall: the stage id globals change only AFTER the level files have been looked up. A mod that wants to change which
 stage loads cannot do it by watching these (see 06-stages.md).

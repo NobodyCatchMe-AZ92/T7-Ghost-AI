@@ -81,27 +81,29 @@ std::string code(int ch)
 	return s;
 }
 
-std::wstring dir()
+// v2.0c: a character's files come through the game's own file manager (gamefile.hpp: inside tkdata.bin on a normal install;
+// up to v2.0c the loose files were opened, which only an unpacked install has - normal installs had no copies). Game thread:
+// never waits - a read still running = nullptr with *pending (the caller tries again next frame); prefetch() asks ahead.
+const std::string kMothead = "Binary/mothead/", kCommon = "Binary/mothead/mask/common.arc";
+bool waiting(int st) { return st == gfile::kNone || st == gfile::kLoading; }
+// starts the reads of a character's files (moveset, animations, skeleton), so they are there when the pick comes
+void prefetch(int ch)
 {
-	wchar_t p[MAX_PATH] = {};
-	GetModuleFileNameW(nullptr, p, MAX_PATH);
-	std::wstring s(p);
-	s.resize(s.find_last_of(L'\\'));
-	return s + L"\\..\\..\\Content\\Binary\\mothead\\";
+	const std::string c = code(ch);
+	if (c.empty())
+		return;
+	gfile::status(kCommon);
+	gfile::status(kMothead + "bin/" + c + "mot.bin"), gfile::status(kMothead + "mask/" + c + "rotsm.arc");
+	gfile::status(kMothead + "nua/" + c + ".vbn"), gfile::status(kMothead + "nua/" + c + ".nhb");
 }
-
-bool read_all(const std::wstring &path, std::vector<uint8_t> &out)
+// a planned copy that will not come after all: its read files are let go (the shared common.arc stays)
+void unfetch(int ch)
 {
-	FILE *f = _wfopen(path.c_str(), L"rb");
-	if (!f)
-		return false;
-	fseek(f, 0, SEEK_END);
-	const long n = ftell(f);
-	fseek(f, 0, SEEK_SET);
-	out.assign(n > 0 ? size_t(n) : 0, 0);
-	const bool ok = n > 0 && fread(out.data(), 1, out.size(), f) == out.size();
-	fclose(f);
-	return ok;
+	const std::string c = code(ch);
+	if (c.empty())
+		return;
+	gfile::forget(kMothead + "bin/" + c + "mot.bin"), gfile::forget(kMothead + "mask/" + c + "rotsm.arc");
+	gfile::forget(kMothead + "nua/" + c + ".vbn"), gfile::forget(kMothead + "nua/" + c + ".nhb");
 }
 
 bool is_mota(const std::vector<uint8_t> &b, size_t at) { return at + 0x14 <= b.size() && memcmp(b.data() + at, "MOTA", 4) == 0; }
@@ -124,21 +126,27 @@ bool finish_guarded(void *mot, void *arc, void *common)
 	}
 }
 
-Loaded *load(int ch)
+Loaded *load(int ch, bool *pending = nullptr)
 {
 	for (auto &l : g_sets)
 		if (l->ch == ch)
 			return l.get();
 	const ULONGLONG t0 = GetTickCount64();
-	const std::wstring d = dir();
-	if (g_common.empty() && (!read_all(d + L"mask\\common.arc", g_common) || !is_mota(g_common, 0)))
-		return logf("moku: mask\\common.arc could not be read"), g_common.clear(), nullptr;
 	const std::string c = code(ch);
-	const std::wstring wc(c.begin(), c.end());
+	const std::string fmot = kMothead + "bin/" + c + "mot.bin", farc = kMothead + "mask/" + c + "rotsm.arc";
+	if (!c.empty() && ((g_common.empty() && waiting(gfile::status(kCommon))) || waiting(gfile::status(fmot)) || waiting(gfile::status(farc))))
+	{
+		if (pending)
+			*pending = true;
+		return nullptr; // the game is still reading them
+	}
+	static std::set<std::string> told; // a failure is logged once (the pick is tried again every frame)
+	if (g_common.empty() && (!gfile::take(kCommon, g_common) || !is_mota(g_common, 0)))
+		return told.insert(kCommon).second ? logf("moku: mask\\common.arc could not be read") : void(), g_common.clear(), nullptr;
 	auto l = std::make_unique<Loaded>();
 	l->ch = ch;
-	if (c.empty() || !read_all(d + L"bin\\" + wc + L"mot.bin", l->mot) || !read_all(d + L"mask\\" + wc + L"rotsm.arc", l->arc))
-		return logf("moku: %s's files could not be read", c.c_str()), nullptr;
+	if (c.empty() || !gfile::take(fmot, l->mot) || !gfile::take(farc, l->arc))
+		return told.insert(c).second ? logf("moku: %s's files could not be read", c.c_str()) : void(), nullptr;
 	auto &m = l->mot;
 	uint32_t n_arc = 0;
 	memcpy(&n_arc, l->arc.data(), 4);
@@ -212,17 +220,44 @@ int warmup_char(int idx)
 	return g_cur->ch;
 }
 
+// v2.0c: the files come through the game's file manager, which needs some frames - so each side's NEXT copy is chosen one pick
+// early (g_ahead, its reads started at once: prefetch) and a pick whose files are still being read is kept (g_wait) and
+// tried again; the moments of the picks stay as they were
+int g_ahead[2] = { -1, -1 }, g_wait[2] = { -1, -1 };
+bool free_for(int side, int ch) // never the side's current copy, never the other side's (two Mokujins: no shared moveset)
+{
+	return eligible(ch) && (!g_cur[side] || ch != g_cur[side]->ch) && (!g_cur[side ^ 1] || ch != g_cur[side ^ 1]->ch);
+}
+int choose(int side)
+{
+	static uint32_t seed = uint32_t(GetTickCount64());
+	int list[kChars], n = 0;
+	for (int ch = 0; ch < kChars; ++ch)
+		if (free_for(side, ch))
+			list[n++] = ch;
+	seed = seed * 1664525u + 1013904223u;
+	return n ? list[(seed >> 8) % uint32_t(n)] : -1;
+}
+// the side's next copy chosen and its files asked for (none chosen yet, or the chosen one no longer free)
+void plan_ahead(int side)
+{
+	if (g_ahead[side] >= 0 && !free_for(side, g_ahead[side]))
+		unfetch(g_ahead[side]), g_ahead[side] = -1;
+	if (g_ahead[side] < 0)
+		g_ahead[side] = choose(side);
+	if (g_ahead[side] >= 0)
+		prefetch(g_ahead[side]);
+}
 int pick_char(int side)
 {
 	if (const int f = g_force.load(); eligible(f) && !(g_force_later.load() && g_round1))
 		return f;
-	static uint32_t seed = uint32_t(GetTickCount64());
-	int list[kChars], n = 0;
-	for (int ch = 0; ch < kChars; ++ch)
-		if (eligible(ch) && (!g_cur[side] || ch != g_cur[side]->ch) && (!g_cur[side ^ 1] || ch != g_cur[side ^ 1]->ch)) // never the other side's copy (two Mokujins: no shared moveset)
-			list[n++] = ch;
-	seed = seed * 1664525u + 1013904223u;
-	return n ? list[(seed >> 8) % uint32_t(n)] : -1;
+	if (g_wait[side] >= 0 && free_for(side, g_wait[side]))
+		return g_wait[side];
+	plan_ahead(side);
+	const int ch = g_ahead[side];
+	g_ahead[side] = -1;
+	return ch;
 }
 
 // ---------------------------------------------------------------- live probe 2 (2026-12-20): the copied character's EFFECT MANAGER
@@ -1209,11 +1244,14 @@ const Files *files(int ch)
 	if (it != g_files.end())
 		return it->second.get();
 	const std::string c = code(ch);
-	const std::wstring wc(c.begin(), c.end()), d = dir() + L"nua\\";
+	const std::string fv = kMothead + "nua/" + c + ".vbn", fn = kMothead + "nua/" + c + ".nhb"; // v2.0c: through the game (above)
+	if (!c.empty() && (waiting(gfile::status(fv)) || waiting(gfile::status(fn))))
+		return nullptr; // still being read: the caller tries again next frame
 	auto f = std::make_unique<Files>();
-	if (c.empty() || !read_all(d + wc + L".vbn", f->vbn) || !read_all(d + wc + L".nhb", f->nhb) || f->vbn.size() < 0x20 ||
+	static std::set<int> told;
+	if (c.empty() || !gfile::take(fv, f->vbn) || !gfile::take(fn, f->nhb) || f->vbn.size() < 0x20 ||
 		memcmp(f->vbn.data(), " NBV", 4) != 0 || memcmp(f->nhb.data(), " BHN", 4) != 0)
-		return logf("moku skeleton: %s.vbn / .nhb could not be read", c.c_str()), nullptr;
+		return told.insert(ch).second ? logf("moku skeleton: %s.vbn / .nhb could not be read", c.c_str()) : void(), nullptr;
 	return (g_files[ch] = std::move(f)).get();
 }
 // mode 2: own file + weapon (ATH) bones the own file lacks, appended (records, then rest poses, 0x4C / 0x24 a bone).
@@ -1382,7 +1420,12 @@ void release_x()
 {
 	uint64_t cur = 0; // only inside the fight that has our skeleton (else the game builds its own next time)
 	const bool fight = g_k->side_on >= 0 && t7::rd(boss::fighter_at(g_k->side_on) + 0x1520, cur) && cur;
-	if (fight && g_k->holder && g_k->on_ch >= 0 && g_k->orig_vbn)
+	// v2.0c crash fix (author's test 2026-12-27: Mokujin VS, then Practice as Josie - the side was seen to stop playing Mokujin
+	// only once the Practice fight was loading): put back only while OUR skeleton is still on the holder. A new fight builds the
+	// side's own skeleton there; writing the old fight's pointers (freed) over it = garbage bones (179 -> -218103808) and the
+	// engine's fatal error. The same test tick() makes before each swap.
+	const bool ours = g_k->holder && g_k->on_ch >= 0 && ue::q(g_k->holder + 0xC20) == g_k->on_vbn;
+	if (fight && ours && g_k->orig_vbn)
 	{
 		// 8g: weapon pieces still on the pawn (hidden) need the padded bone count - own skeleton + padding then, not the original
 		int own = -1;
@@ -1797,7 +1840,11 @@ void side_tick(int side, bool act, int ph, bool round_pick, bool now, bool &read
 	st.new_fight = false;
 	if (pick)
 		if (const int ch = pick_char(side); ch >= 0)
-			if (Loaded *l = load(ch))
+		{
+			bool pending = false;
+			Loaded *const l = load(ch, &pending);
+			g_wait[side] = pending ? ch : -1; // v2.0c: still being read - this pick is tried again (above)
+			if (l)
 			{
 				gc = l, l->pick = ++g_picks;
 				logf("moku: P%d copies %s (char %d) - battle phase %d", side + 1, code(ch).c_str(), ch, ph);
@@ -1805,7 +1852,9 @@ void side_tick(int side, bool act, int ph, bool round_pick, bool now, bool &read
 				if (g_fx)
 					swap_effects(side, ch);
 				cur = 0; // put it on now
+				plan_ahead(side); // v2.0c: the next copy's files read during this round
 			}
+		}
 	// Practice (phase 21): ours goes on at once over one of ours (a new pick); over the game's own only with the fresh fight's pick above
 	// the number the fighter carries while it plays the copy: the copied character's with the number switch on (idnum), else its own (+0xDC).
 	// The copy's "am I X" requirements (condition 217 reads +0xD8) must be pointed at it - pointing them at what +0xD8 held when the set went
@@ -1896,6 +1945,13 @@ void tick()
 		if (a[s] != g_act[s].load())
 			logf("moku: P%d %s Mokujin (%s)", s + 1, a[s] ? "plays" : "no longer plays", !a[s] ? "-" : sel::is_moku(s) ? "picked on his cell" : "dev test");
 	g_act[0] = a[0], g_act[1] = a[1];
+	// v2.0c: each side's first copy is chosen and its files read as soon as Mokujin is unlocked - not when he is seen playing:
+	// that comes as the fight starts, and the author's first test (2026-12-27) then got Eddy's files 3 s into the intro phase,
+	// after the game had chosen the intro from Mokujin's own moveset (his idle with the intro camera, never ending)
+	const bool open = sel::unlocked();
+	for (int s = 0; s < 2; ++s)
+		if ((a[s] || open) && g_ahead[s] < 0 && g_wait[s] < 0)
+			plan_ahead(s);
 	const int ph = boss::phase();
 	// the match's picks, once a frame for both sides. probe 11 (author 2026-12-21: "a random intro is ideal"): the intros play in battle
 	// phase 0 (P1's) and 1 (P2's); a moveset put on as phase 0 begins plays its own intro (2026-12-20 versus log: the leftover Practice pick

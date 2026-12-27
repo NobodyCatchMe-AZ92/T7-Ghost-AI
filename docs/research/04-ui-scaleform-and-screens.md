@@ -41,7 +41,7 @@ fighters are drawn.
 | `0x1F59742`, `0x1F59D44` | FSCommand dispatch (the AS `getURL("FSCommand:...")` path) | calls the movie's handler |
 | `[movie+0x238]`, virtual slot 1 | the movie's FSCommand handler | `(handler, movie, command, args)` |
 | `0x2EDA030` | string next to the ExternalInterface path | used at `0x1F1C723` |
-| `[0x34D6C04]` | != 0 while the end-of-match result menu is up | its cursor lives in the movie, not in the exe's data |
+| `[0x34D6C00]` | 8-byte pointer, != 0 while the end-of-match result menu is up | its cursor lives in the movie, not in the exe's data |
 
 ## Ways to change a native menu
 
@@ -375,7 +375,7 @@ End of a match in Treasure Battle / Ghost Battle, measured:
   and `SW_UI_Result_RankGauge`, loaded with the fight (phase 39) and used only then.
 - Hidden every frame during phase 8, those two movies never show. A full-black overlay started when the window opens
   then gives a clean cut at the end of the win pose. Confirmed in game.
-- `[0x34D6C04]` != 0 while the result menu is up. Code that runs at the window's open sees the flag go up about 16 ms
+- `[0x34D6C00]` (8-byte pointer) != 0 while the result menu is up. Code that runs at the window's open sees the flag go up about 16 ms
   later. Candidate (reasoned, not proven): while the window is rebuilt with other rows the flag reads 0 for a moment -
   anything shown "while the result window is up" should ride out a 400 ms gap.
 - The Treasure result's menu owner reads its dialog at `0x53D0A9` (see Dialogs for the handle's methods).

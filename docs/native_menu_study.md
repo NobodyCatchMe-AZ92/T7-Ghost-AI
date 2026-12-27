@@ -14,7 +14,7 @@ Select, Main Menu) live in the game's own result menu instead of the mod's ImGui
   `getURL("FSCommand:...")` path is at `0x1F59742` / `0x1F59D44`: it calls the movie's FSCommand
   handler (`[movie + 0x238]`, virtual slot 1: `(handler, movie, command, args)`); the
   ExternalInterface path is next to the string at `0x2EDA030` (used at `0x1F1C723`).
-- The result menu's state is visible from C++: `[exe+0x34D6C04]` != 0 while it is up (already used).
+- The result menu's state is visible from C++: `[exe+0x34D6C00]` != 0 while it is up (already used).
   Its cursor is not in the exe's data section (it lives in the movie).
 
 ## Options

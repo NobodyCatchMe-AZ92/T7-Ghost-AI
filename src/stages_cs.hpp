@@ -236,20 +236,41 @@ std::map<std::string, int> pak_levels(const std::vector<std::string> &names)
 }
 
 // ---------------------------------------------------------------- vanilla stages (read only)
-// level name -> stage id from the game's loose stage_list_console.bin (BNBin list: {u64 strings, u64 count}, records
+// v2.0c: the game's stage table FILE, Binary/list/stage_list_console.bin, read ONCE through the game's own file manager
+// (gamefile.hpp: inside tkdata.bin on a normal install, loose only on an unpacked one - up to v2.0c we opened the loose
+// file, so normal installs had no Custom Slots). `wait` = our own threads only (the scan); empty until it has been read.
+constexpr const char *kStageListFile = "Binary/list/stage_list_console.bin";
+std::mutex g_sl_mx;
+std::vector<uint8_t> g_sl;
+std::atomic<bool> g_sl_ok{ false };
+const std::vector<uint8_t> &stage_list_file(bool wait = false)
+{
+	static const std::vector<uint8_t> none;
+	if (g_sl_ok.load())
+		return g_sl;
+	std::unique_lock lk(g_sl_mx, std::defer_lock);
+	if (wait)
+		lk.lock();
+	else if (!lk.try_lock())
+		return none; // a scan is reading it: never wait here
+	if (!g_sl_ok.load())
+	{
+		std::vector<uint8_t> d;
+		if ((wait ? gfile::fetch(kStageListFile, d) : gfile::take(kStageListFile, d)) && d.size() >= 0x10)
+			g_sl = std::move(d), g_sl_ok = true, logf("csf: the game's stage table file read (%zu bytes)", g_sl.size());
+		else if (wait)
+			logf("csf: the game's stage table file could not be read - stage mods get no Custom Slot (the stage they replace is unknown)");
+	}
+	return g_sl_ok.load() ? g_sl : none;
+}
+
+// level name -> stage id from the game's stage_list_console.bin (BNBin list: {u64 strings, u64 count}, records
 // of 0x50 from 0x10: byte id, u64 level-name offset at +8); the first id that is a playable stage wins
 std::map<std::string, int> vanilla_levels()
 {
 	std::map<std::string, int> m;
-	const std::wstring path = win64_dir() + L"..\\..\\Content\\Binary\\list\\stage_list_console.bin";
-	FILE *f = _wfopen(lp(path).c_str(), L"rb");
-	if (!f)
-		return m;
-	std::vector<uint8_t> d;
-	fseek(f, 0, SEEK_END), d.resize(size_t(ftell(f))), fseek(f, 0, SEEK_SET);
-	const bool ok = fread(d.data(), 1, d.size(), f) == d.size();
-	fclose(f);
-	if (!ok || d.size() < 0x10)
+	const std::vector<uint8_t> &d = stage_list_file(true); // the scan's thread
+	if (d.size() < 0x10)
 		return m;
 	uint64_t cnt = 0;
 	memcpy(&cnt, &d[8], 8);
@@ -280,19 +301,22 @@ std::map<std::string, int> vanilla_levels()
 // W4 4.5e: every record of the game's stage table (stage_list_console.bin, read once): id, level (lower case), art
 // code (+0x10) and text name key (+0x28) - the file holds string OFFSETS from its start
 struct VRec { int id; std::string level, code, key; };
+// (v2.0c: from stage_list_file(), parsed once it has been read - empty before; any thread, never waits)
 const std::vector<VRec> &vanilla_records()
 {
-	static const std::vector<VRec> v = [] {
+	static const std::vector<VRec> none;
+	static std::vector<VRec> v;
+	static std::atomic<bool> done{ false };
+	static std::mutex mx;
+	if (done.load())
+		return v;
+	std::unique_lock lk(mx, std::try_to_lock);
+	if (!lk.owns_lock() || done.load())
+		return done.load() ? v : none;
+	v = [] {
 		std::vector<VRec> out;
-		const std::wstring path = win64_dir() + L"..\\..\\Content\\Binary\\list\\stage_list_console.bin";
-		FILE *f = _wfopen(lp(path).c_str(), L"rb");
-		if (!f)
-			return out;
-		std::vector<uint8_t> d;
-		fseek(f, 0, SEEK_END), d.resize(size_t(ftell(f))), fseek(f, 0, SEEK_SET);
-		const bool ok = fread(d.data(), 1, d.size(), f) == d.size();
-		fclose(f);
-		if (!ok || d.size() < 0x10)
+		const std::vector<uint8_t> &d = stage_list_file();
+		if (d.size() < 0x10)
 			return out;
 		uint64_t cnt = 0;
 		memcpy(&cnt, &d[8], 8);
@@ -311,6 +335,9 @@ const std::vector<VRec> &vanilla_records()
 		}
 		return out;
 	}();
+	if (v.empty())
+		return none;
+	done = true;
 	return v;
 }
 

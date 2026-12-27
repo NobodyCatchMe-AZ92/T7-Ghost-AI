@@ -1271,43 +1271,59 @@ std::string title_image_stage_mod(const std::string &mod_name)
 	return it == g_text_title_mod_img.end() ? std::string() : it->second;
 }
 
-// the game's own names, read once from its tables on disk (TekkenGame\Content\Binary\list - read only)
+// the game's own names, read once from its tables (Binary/list - read only). v2.0c: through the game's own file manager
+// (gamefile.hpp; inside tkdata.bin on a normal install - up to v2.0c the loose files were opened, which only an unpacked
+// install has: "system.bin error 3" in two players' logs). Read by the add-on scan FIRST, before it takes g_mx (it waits for
+// the reads: first test 2026-12-27 read them under g_mx, a game-thread hook waited for g_mx, the game thread stopped and with
+// it the game's file manager - the game froze). Any other caller never waits: empty names while the scan reads them.
 const addc::GameNames &game_names()
 {
-	static addc::GameNames g;
-	static bool tried = false;
-	if (tried)
+	static addc::GameNames g, none;
+	static std::atomic<bool> done{ false };
+	static std::mutex mx;
+	if (done.load())
 		return g;
-	tried = true;
-	const std::wstring dir = g_dir + L"..\\..\\..\\Content\\Binary\\list\\";
-	std::vector<std::wstring> files = { L"system.bin", L"txt_day1.bin" };
-	WIN32_FIND_DATAW fd;
-	const HANDLE h = FindFirstFileW(csf::lp(dir + L"txt_update_*.bin").c_str(), &fd);
-	if (h != INVALID_HANDLE_VALUE)
+	std::unique_lock once(mx, std::try_to_lock);
+	if (!once.owns_lock() || done.load())
+		return done.load() ? g : none;
+	// the text tables: system.bin, txt_day1.bin, then the patches' txt_update_001.. in order up to the first that is not there
+	std::vector<std::string> files = { "system.bin", "txt_day1.bin" };
+	for (int i = 1; i <= 99; ++i)
 	{
-		do
-			files.push_back(fd.cFileName);
-		while (FindNextFileW(h, &fd));
-		FindClose(h);
+		char n[32];
+		snprintf(n, sizeof n, "txt_update_%03d.bin", i);
+		files.push_back(n);
 	}
-	std::sort(files.begin() + 2, files.end());
 	std::vector<addc::TextRecord> texts;
 	std::vector<addc::CharRecord> chars;
 	std::vector<addc::StageRecord> stages;
-	std::string d;
+	std::vector<uint8_t> d;
 	int read = 0;
-	for (const std::wstring &f : files)
-		if (read_small(dir + f, d, 32u << 20) && addc::parse_text_table(reinterpret_cast<const uint8_t *>(d.data()), d.size(), texts))
+	size_t tried_files = 0;
+	for (size_t i = 0; i < files.size(); ++i)
+	{
+		const bool patch = i >= 2;
+		if (!gfile::fetch("Binary/list/" + files[i], d, 90000, patch))
+		{
+			if (patch)
+				break; // the last patch table was the one before
+			++tried_files;
+			continue;
+		}
+		++tried_files;
+		if (d.size() <= (32u << 20) && addc::parse_text_table(d.data(), d.size(), texts))
 			++read;
-	if (!read_small(dir + L"character_list.bin", d, 1u << 20) || !addc::parse_char_list(reinterpret_cast<const uint8_t *>(d.data()), d.size(), chars))
+	}
+	if (!gfile::fetch("Binary/list/character_list.bin", d) || !addc::parse_char_list(d.data(), d.size(), chars))
 		logf("addons: text - the game's character table could not be read");
-	if (!read_small(dir + L"stage_list_console.bin", d, 1u << 20) || !addc::parse_stage_list(reinterpret_cast<const uint8_t *>(d.data()), d.size(), stages))
+	if (!gfile::fetch("Binary/list/stage_list_console.bin", d) || !addc::parse_stage_list(d.data(), d.size(), stages))
 		logf("addons: text - the game's stage table could not be read");
 	g.build(texts, chars, stages);
 	int nc = 0, ns = 0;
 	for (const addc::GameNames::Entry &e : g.entries)
 		(e.kind == 0 ? nc : ns)++;
-	logf("addons: text - the game's names read from %d of %zu text tables: %d character name(s), %d stage name(s)", read, files.size(), nc, ns);
+	logf("addons: text - the game's names read from %d of %zu text tables: %d character name(s), %d stage name(s)", read, tried_files, nc, ns);
+	done = true;
 	return g;
 }
 
@@ -1614,6 +1630,7 @@ void scan()
 	static bool first = true;
 	if (first)
 		first = false, marker_check(), running_check(); // 5.4: did the game die while a plugin was starting last time? 5.7: later?
+	(void)game_names(); // v2.0c: the game's tables, read now - never under g_mx (see game_names)
 	g_scan_pak_files.clear();
 	const std::wstring root = root_dir();
 	CreateDirectoryW(csf::lp(root.substr(0, root.size() - 1)).c_str(), nullptr); // the folder is there for the player to find

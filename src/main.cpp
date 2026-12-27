@@ -80,7 +80,7 @@ void embed_host_reader(bool (*fn)(const wchar_t *path, std::vector<uint8_t> &out
 
 namespace {
 
-#define T7_VERSION_STR "2.0b" // keep in step with the t7ghost.ini header (tools/write_ini.py)
+#define T7_VERSION_STR "2.0c" // keep in step with the t7ghost.ini header (tools/write_ini.py)
 constexpr const char *kModVersion = T7_VERSION_STR;
 std::wstring g_dir; // .../Win64/t7ghost/
 // 2026-12-25 (author): "Single Player Expansion Enabled" (F1, the last row; ini [expansion] enabled, default 1), read once in
@@ -1076,7 +1076,7 @@ void gb_record_tick()
 	}
 	ghost::Brain *b = g_brain;
 	const bool treasure = t7::read_global(t7::kBattleType) == t7::kBattleTreasure;
-	const bool result = t7::read_global(0x34D6C04) != 0; // gbm::kResultMenu: the fight is over
+	const bool result = t7::result_up(); // the fight is over
 	const int ai = b ? ai_side(b->cfg) : -1;
 	const bool want = g_gb_record && !g_gvg && b && b->cfg.ghost_battle && treasure && ai >= 0 && !result && t7::ring_base() != 0;
 	if (g_rec.f && !g_gbr.on)
@@ -1926,6 +1926,7 @@ decoded:
 #include "team_select.hpp" // v2.0 W3 step 3: the Team Battle Character Select (picks + team boxes)
 #include "team_vs.hpp" // v2.0 W3 step 3d: VS Team Battle (the 2P fight chain on VS Battle)
 #include "vs_ghost.hpp" // v2.0 task 2: VS Ghost Opponent (a CPU opponent on VS Battle's flow)
+#include "gamefile.hpp" // v2.0c: the game's Content\Binary files read through the game (tkdata.bin or loose)
 #include "stages_cs.hpp" // v2.0 W4: Custom Stage Framework (folder scan + settings)
 #include "stage_walls.hpp" // v2.0 task 4: the Ghost's wall map on custom stages (surveyed / read from the stage's files / none)
 #include "addons.hpp" // v2.0 W5: add-on support (the !ADD-ONs folder scan; F1 > Add-Ons)
@@ -1966,6 +1967,7 @@ bool install_hooks()
 	skins::load_cfg(); // v2.0 W7 special skins: the dev switches
 #endif
 	// v2.0 W7 Mokujin (both builds since 2026-12-22; his cell / Simple Select entry only once unlocked, moku::sel::unlocked)
+	gbm::g_files_tick = &gfile::tick; // v2.0c: our reads of the game's Binary files (gamefile.hpp)
 	gbm::g_game_tick = [] { moku::tick(), moku::model::tick(), moku::voice::tick(); }; // the copy every round + his files on / off (online)
 	warmup::g_char_for = &moku::warmup_char; // the copied character's warmups
 	moku::mis::install(); // the copied character's missiles

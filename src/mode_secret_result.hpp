@@ -249,7 +249,7 @@ void result_tick()
 		}
 		break;
 	case kRLoad: // the black stays until the result window has gone (the next fight is loading)
-		if (t7::read_global(kResultMenu) == 0)
+		if (!t7::result_up())
 		{
 			if (!g_r_closed)
 				g_r_closed = now;

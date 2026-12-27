@@ -5,7 +5,7 @@
 //  - every frame on the game thread (gbm::native_tick -> frame): round wins of the battle block (0x34CD4E0 +0x20 /
 //    +0x110) are watched; a round is a Perfect when its winner is at full health (g_fight_permille, the last value
 //    while the fight was on). The game's own "Perfect" announcer calls are counted next to it as a cross-check (log)
-//  - the result window comes up ([exe+0x34D6C04] rises): the match is closed, the streak is updated (progress.txt:
+//  - the result window comes up (t7::result_up()): the match is closed, the streak is updated (progress.txt:
 //    secret_streak / secret_matches / secret_wins), a hint may be put on screen (overlay.hpp draws it)
 //  - a scene request for the main menu (1) = Ghost Battle is left: the streak goes back to 0; so does a match that is
 //    left unfinished (pause menu -> Character Select 4 / Main Menu 1). Character Select from the result window keeps it.
@@ -22,7 +22,6 @@ namespace bsnd { void cut(); } // secret_sound.hpp (included later)
 
 namespace secret {
 
-constexpr uintptr_t kResultMenu = 0x34D6C04; // non-zero exactly while Treasure's result menu is up (gbmenu.hpp)
 constexpr int kSceneMainMenu = 1, kSceneCharSelect = 4;
 
 // what the overlay draws (render thread reads)
@@ -357,7 +356,7 @@ void frame()
 		else if (now - out > kScreenOut)
 			g_screen_t0 = 0;
 	}
-	const bool menu = t7::read_global(kResultMenu) != 0;
+	const bool menu = t7::result_up();
 	if (g_in_match)
 	{
 		const int w[2] = { t7::read_global(warmup::kWins1), t7::read_global(warmup::kWins2) };

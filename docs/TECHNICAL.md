@@ -241,7 +241,8 @@ the rematch options lead to the picked opponent). The ghost list is rebuilt betw
 name and looked up again at setup.
 
 End-of-match menu: the game's own two-option menu (Next match / Start Over, Return to Main Menu) is up
-while `[exe+0x34D6C04]` is non-zero; `[exe+0x379B16C]` is 3 after the KO and while paused, 2 in a fight.
+while the 8-byte pointer `[exe+0x34D6C00]` is non-zero (read all 8 bytes - its upper half alone is 0 when the game's memory
+lies below 4 GB, e.g. under Proton); `[exe+0x379B16C]` is 3 after the KO and while paused, 2 in a fight.
 The mod hooks `XInputGetState` (xinput1_3, imported by the game): neutral pads while its menu is open,
 then the native menu is confirmed for the player (A = continue; for the second option the dialog's index
 `+0xB4/+0xE4` is set to 1 first).

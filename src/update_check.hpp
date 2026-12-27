@@ -3,8 +3,8 @@
 // GitHub's public "latest release" of the mod's repository (drafts and pre-releases are never "latest") and compares its tag with
 // the mod's own version (T7_VERSION_STR): numbers first, then the letter - 2.0a < 2.0b < 2.1a; a leading "v" is optional.
 // Nothing about the player or the game is sent (a generic User-Agent; no ids, no cookies, no settings). No retries, one log line.
-// F1 shows the result above the "AI waiting" / "AI ACTIVE" line (grey; Hot Pink with an "Open TekkenMods page" button when a
-// newer release exists). F1 > Debug Settings > "Check for updates" (ini [updates] check, default on): off = no request at all and
+// F1 shows the result above the "AI waiting" / "AI ACTIVE" line (grey; Hot Pink with a "Go to the download page" button when a
+// newer release exists - the GitHub repository page since v2.0c, author 2026-12-27; was TekkenMods). F1 > Debug Settings > "Check for updates" (ini [updates] check, default on): off = no request at all and
 // no line. Never touches the game or online play.
 #pragma once
 #include <winhttp.h>
@@ -19,7 +19,7 @@ namespace upd {
 constexpr const wchar_t *kHost = L"api.github.com";
 constexpr const wchar_t *kPath = L"/repos/NobodyCatchMe-AZ92/T7-Ghost-AI/releases/latest";
 constexpr const wchar_t *kAgent = L"T7-Ghost-AI-update-check";
-constexpr const wchar_t *kModPage = L"https://tekkenmods.com/mod/7559";
+constexpr const wchar_t *kModPage = L"https://github.com/NobodyCatchMe-AZ92/T7-Ghost-AI";
 
 enum State { kIdle, kChecking, kLatest, kNewer, kOffline, kCannot };
 std::atomic<int> g_state{ kIdle };
@@ -27,6 +27,7 @@ std::atomic<bool> g_enabled{ true };
 std::mutex g_mx;
 std::string g_latest; // the newer release's tag as GitHub shows it (kNewer)
 #ifndef T7_PUBLIC
+std::atomic<bool> g_dev_newer{ false }; // dev F1 "Show the update button (test)": as if a newer release existed (2026-12-27, v2.0c button test)
 #endif
 
 // "v2.0a" / "2.10" / "2.0b-fix" -> comparable parts: numbers, then the first letter after them (none = before 'a')
@@ -176,6 +177,10 @@ void draw_line()
 	if (!g_enabled)
 		return;
 	int st = g_state.load();
+#ifndef T7_PUBLIC
+	if (g_dev_newer.load())
+		st = kNewer;
+#endif
 	const ImVec4 grey = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
 	switch (st)
 	{
@@ -190,7 +195,7 @@ void draw_line()
 			tag = "v2.1a"; // the dev test (no newer release was found)
 		ImGui::TextColored(ImVec4(1.f, 0.41f, 0.71f, 1), "New update available - %s", tag.c_str()); // Hot Pink
 		ImGui::SameLine();
-		if (ImGui::SmallButton("Open TekkenMods page"))
+		if (ImGui::SmallButton("Go to the download page"))
 			ShellExecuteW(nullptr, L"open", kModPage, nullptr, nullptr, SW_SHOWNORMAL);
 		break;
 	}

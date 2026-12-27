@@ -613,18 +613,12 @@ void index_paks(const std::vector<std::wstring> &paks, const std::set<std::strin
 		});
 }
 
-// vanilla art code of a stage id (stage_list_console.bin, read only)
+// vanilla art code of a stage id (stage_list_console.bin, read only; v2.0c: the copy read through the game, stages_cs.hpp
+// stage_list_file - empty before the first scan has read it)
 std::string vanilla_art_code(int id)
 {
-	const std::wstring path = win64_dir() + L"..\\..\\Content\\Binary\\list\\stage_list_console.bin";
-	FILE *f = _wfopen(lp(path).c_str(), L"rb");
-	if (!f)
-		return "";
-	std::vector<uint8_t> d;
-	fseek(f, 0, SEEK_END), d.resize(size_t(ftell(f))), fseek(f, 0, SEEK_SET);
-	const bool ok = fread(d.data(), 1, d.size(), f) == d.size();
-	fclose(f);
-	if (!ok || d.size() < 0x10)
+	const std::vector<uint8_t> &d = stage_list_file();
+	if (d.size() < 0x10)
 		return "";
 	uint16_t cnt = 0;
 	memcpy(&cnt, &d[8], 2);

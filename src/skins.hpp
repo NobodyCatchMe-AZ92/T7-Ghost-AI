@@ -2896,18 +2896,26 @@ bool convert(uint8_t *m)
 		return false;
 	}
 }
-// read the file and convert its animation / camera blocks (once)
-bool load(int k)
+// read the file and convert its animation / camera blocks (once). v2.0c: the moveset file comes through the game's own file
+// manager (gamefile.hpp: inside tkdata.bin on a normal install - up to v2.0c the loose file was opened, which only an
+// unpacked install has). Game thread: never waits - returns -1 while the game is still reading it (try again next frame),
+// else 1 ready / 0 not usable.
+int load(int k)
 {
 	Src &S = g_src[k];
 	if (S.tried)
 		return S.ok;
-	S.tried = true;
 	const OwnRage *r = kSkins[k].rage;
-	const std::wstring path = g_dir + L"..\\..\\..\\Content\\Binary\\mothead\\bin\\" + r->code + L"mot.bin";
-	std::ifstream in(path, std::ios::binary);
-	S.f.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-	auto bad = [&](const char *why) { S.fail = why; logf("skins: %s's own Rage Art: %ls not usable (%s) - the base's Rage Art stays", kSkins[k].name, path.c_str(), why); return false; };
+	std::string rel = "Binary/mothead/bin/";
+	for (const wchar_t *c = r->code; *c; ++c)
+		rel += char(*c);
+	rel += "mot.bin";
+	if (const int st = gfile::status(rel); st == gfile::kNone || st == gfile::kLoading)
+		return -1;
+	S.tried = true;
+	if (!gfile::take(rel, S.f))
+		S.f.clear();
+	auto bad = [&](const char *why) { S.fail = why; logf("skins: %s's own Rage Art: %s not usable (%s) - the base's Rage Art stays", kSkins[k].name, rel.c_str(), why); return 0; };
 	if (S.f.size() < 0x1000)
 		return bad("missing or too small");
 	size_t end = 0;
@@ -3402,7 +3410,10 @@ void tick(uintptr_t p, int idx)
 		logf("skins: %s's own Rage Art: the game put the base's rows back (a rematch?) - again", kSkins[k].name);
 		s.patched = false;
 	}
-	if (!load(k) || !build(k, ms))
+	const int lr = load(k);
+	if (lr < 0)
+		return; // the game is still reading the moveset file (v2.0c): next frame
+	if (!lr || !build(k, ms))
 	{
 		s.k = -2;
 		return;
